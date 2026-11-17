@@ -180,6 +180,17 @@ describe('albums', () => {
     }
   });
 
+  // Task 12b fix round 1: iOS gives `bytes: 0` (an unknown size), because a
+  // byte sum over a large library is too slow. The count stays the ref count.
+  it('an album with bytes 0 (unknown size) is kept with its count', async () => {
+    const native = {
+      ...fakeMediaSource().native,
+      listAlbums: vi.fn(async () => JSON.stringify([{ id: 'r', name: 'Recents', count: 3, bytes: 0 }])),
+    };
+    registered = { DaakShare: native };
+    expect(await listAlbums()).toEqual([{ id: 'r', name: 'Recents', count: 3, bytes: 0 }]);
+  });
+
   it('albums are unavailable when the native method is missing', async () => {
     // No module.
     expect(albumsAvailable()).toBe(false);

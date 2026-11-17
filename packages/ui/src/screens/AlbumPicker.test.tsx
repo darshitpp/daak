@@ -168,6 +168,16 @@ describe('AlbumPicker', () => {
     expect(props.onPickIndividual).toHaveBeenCalledTimes(1);
   });
 
+  // Task 12b fix round 1: iOS gives `bytes: 0` for an unknown size. The
+  // button leaves the size out. It never shows "0 B".
+  it('an unknown size (bytes 0) leaves the size out of the send button', async () => {
+    const { host } = makeHost({ albums: [{ id: 'r', name: 'Recents', count: 3, bytes: 0 }] });
+    mountPicker(host);
+    fireEvent.press(await screen.findByTestId('album-card-r'));
+    expect(await screen.findByText('Send album "Recents" · 3 items')).toBeTruthy();
+    expect(screen.queryByText(/0 B/)).toBeNull();
+  });
+
   it('a permission revoked while the picker is open ends staging and shows the link', async () => {
     let onChange: ((s: string) => void) | null = null;
     const remove = jest.fn();

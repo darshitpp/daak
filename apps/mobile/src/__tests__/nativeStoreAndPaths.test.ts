@@ -2253,6 +2253,23 @@ describe('album methods (Task 12b)', () => {
     expect(albums).not.toMatch(/NSLog|print\(|os_log|Logger\(/);
   });
 
+  // Fix round 1: listAlbums must not read the resources of each asset. On a
+  // large library that takes tens of seconds, and the list does not open.
+  it('iOS listAlbums counts with fetch counts and reads no asset resource', () => {
+    const list = fnOf(swift, '@objc func listAlbums(');
+    expect(list).toContain('Self.fetchMedia(in: collection).count');
+    expect(list).toContain('Self.fetchMedia(in: collection, liveOnly: true).count');
+    expect(list).toContain('"count": assets + live');
+    expect(list).toContain('"bytes": 0');
+    expect(list).not.toMatch(/enumerateObjects|assetResources|resourceSize|albumItems/);
+    expect(fnOf(swift, 'static func fetchMedia(')).toContain('"(mediaSubtypes & %d) != 0", PHAssetMediaSubtype.photoLive.rawValue');
+    // albumRefs reads the resource list once for each asset.
+    const items = fnOf(swift, 'static func albumItems(');
+    expect(items.match(/assetResources\(for:/g)).toHaveLength(1);
+    expect(items).toContain('originalResource(in: all)');
+    expect(items).toContain('pairedVideoResource(in: all)');
+  });
+
   it('the iOS iCloud probe never downloads', () => {
     const probe = fnOf(swift, 'static func probe(');
     expect(probe).toContain('options.isNetworkAccessAllowed = false');

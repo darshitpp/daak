@@ -374,13 +374,17 @@ class DaakShare: NSObject {
   /// The current photo or video of an asset. An edited asset has a full size
   /// render, and the provider path with .current sends that render. So the
   /// render comes first. An unedited asset has only .photo or .video.
-  static func originalResource(_ asset: PHAsset) -> PHAssetResource? {
-    let all = PHAssetResource.assetResources(for: asset)
+  static func originalResource(in all: [PHAssetResource]) -> PHAssetResource? {
     let order: [PHAssetResourceType] = [.fullSizePhoto, .fullSizeVideo, .photo, .video]
     for type in order {
       if let found = all.first(where: { $0.type == type }) { return found }
     }
     return nil
+  }
+
+  /// The same choice, for an asset. It reads the resource list of the asset.
+  static func originalResource(_ asset: PHAsset) -> PHAssetResource? {
+    originalResource(in: PHAssetResource.assetResources(for: asset))
   }
 
   /// The size of the file, or nil. A size of 0 gives nil, so the plan counts
@@ -914,36 +918,26 @@ extension DaakShare {
     }
   }
 
-  /// The albums as JSON text: `[{ id, name, count, bytes }]`. A Live Photo
-  /// counts as 2 items. An album with no photo and no video has count 0.
+  /// The albums as JSON text: `[{ id, name, count, bytes }]`. `count` is the
+  /// count of refs that albumRefs gives: each photo or video, plus 1 for each
+  /// Live Photo (its video). An album with no photo and no video has count 0.
   /// Under limited access PhotoKit gives only the allowed assets. `[]` without
-  /// access. An unknown size counts 0 bytes.
+  /// access. `bytes` is always 0 (unknown): a byte sum reads the resources of
+  /// every asset, and that takes too long on a large library. The UI hides a
+  /// size of 0. The cost of this call is 2 fetch counts for each album.
   @objc func listAlbums(_ resolve: @escaping RCTPromiseResolveBlock,
                         reject: @escaping RCTPromiseRejectBlock) {
     DispatchQueue.global(qos: .userInitiated).async {
       guard Self.canReadAlbums() else { resolve("[]"); return }
-      // One asset is often in more than one album. Measure it once.
-      var measured: [String: (count: Int, bytes: Int64)] = [:]
       var out: [[String: Any]] = []
       for collection in Self.albumCollections() {
-        var count = 0
-        var bytes: Int64 = 0
-        Self.fetchMedia(in: collection).enumerateObjects { asset, _, _ in
-          let m = measured[asset.localIdentifier] ?? {
-            let items = Self.albumItems(asset)
-            let m = (count: items.count,
-                     bytes: items.reduce(Int64(0)) { $0 + (Self.resourceSize($1.resource) ?? 0) })
-            measured[asset.localIdentifier] = m
-            return m
-          }()
-          count += m.count
-          bytes += m.bytes
-        }
+        let assets = Self.fetchMedia(in: collection).count
+        let live = Self.fetchMedia(in: collection, liveOnly: true).count
         out.append([
           "id": collection.localIdentifier,
           "name": collection.localizedTitle ?? "Album",
-          "count": count,
-          "bytes": bytes,
+          "count": assets + live,
+          "bytes": 0,
         ])
       }
       resolve(Self.albumJSON(out))
@@ -1002,12 +996,17 @@ extension DaakShare {
     return out
   }
 
-  /// The photos and videos of an album, newest first. Hidden assets are not in it.
-  static func fetchMedia(in collection: PHAssetCollection) -> PHFetchResult<PHAsset> {
+  /// The photos and videos of an album, newest first. Hidden assets are not in
+  /// it. With `liveOnly`, only the Live Photos (for the count of listAlbums).
+  static func fetchMedia(in collection: PHAssetCollection, liveOnly: Bool = false) -> PHFetchResult<PHAsset> {
     let options = PHFetchOptions()
-    options.predicate = NSPredicate(
+    let media = NSPredicate(
       format: "mediaType == %d OR mediaType == %d",
       PHAssetMediaType.image.rawValue, PHAssetMediaType.video.rawValue)
+    options.predicate = liveOnly
+      ? NSCompoundPredicate(andPredicateWithSubpredicates: [
+          media, NSPredicate(format: "(mediaSubtypes & %d) != 0", PHAssetMediaSubtype.photoLive.rawValue)])
+      : media
     options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
     return PHAsset.fetchAssets(in: collection, options: options)
   }
@@ -1015,13 +1014,14 @@ extension DaakShare {
   /// The files of one asset. A Live Photo gives the still image and the paired
   /// video. An edited asset gives its edited version (see originalResource).
   static func albumItems(_ asset: PHAsset) -> [AlbumItem] {
+    // One read of the resource list for each asset.
     let all = PHAssetResource.assetResources(for: asset)
     var items: [AlbumItem] = []
-    if let still = originalResource(asset) {
+    if let still = originalResource(in: all) {
       items.append(AlbumItem(token: asset.localIdentifier,
                              name: safeLeaf(assetFileName(still, among: all)), resource: still))
     }
-    if asset.mediaSubtypes.contains(.photoLive), let video = pairedVideoResource(asset) {
+    if asset.mediaSubtypes.contains(.photoLive), let video = pairedVideoResource(in: all) {
       items.append(AlbumItem(token: liveVideoPrefix + asset.localIdentifier,
                              name: safeLeaf(assetFileName(video, among: all)), resource: video))
     }
@@ -1030,7 +1030,10 @@ extension DaakShare {
 
   /// The video of a Live Photo. An edited Live Photo gives its edited video.
   static func pairedVideoResource(_ asset: PHAsset) -> PHAssetResource? {
-    let all = PHAssetResource.assetResources(for: asset)
+    pairedVideoResource(in: PHAssetResource.assetResources(for: asset))
+  }
+
+  static func pairedVideoResource(in all: [PHAssetResource]) -> PHAssetResource? {
     let order: [PHAssetResourceType] = [.fullSizePairedVideo, .pairedVideo]
     for type in order {
       if let found = all.first(where: { $0.type == type }) { return found }

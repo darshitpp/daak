@@ -62,7 +62,8 @@ export interface Spec extends TurboModule {
   requestAlbumAccess?(): Promise<string>;
   /**
    * JSON text of `Array<{ id; name; count; bytes }>`. `count` and `bytes`
-   * count a Live Photo as 2 items. `[]` without access.
+   * count a Live Photo as 2 items. `bytes: 0` is an unknown size (iOS always
+   * gives 0, so the list stays fast). `[]` without access.
    */
   listAlbums?(): Promise<string>;
   /**
