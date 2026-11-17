@@ -48,6 +48,8 @@ export function startTransferForeground(label: string): Promise<void> {
  * passes at most one update each second and ignores the call when no
  * foreground service runs. On iOS it feeds the Live Activity. The native side
  * drops `deviceName` and `fileName` there: the lock screen shows no name.
+ * `itemCount` is the number of file items of the transfer. The Live Activity
+ * shows it. Android ignores it.
  */
 export function updateTransferForeground(
   transferId: string,
@@ -55,8 +57,9 @@ export function updateTransferForeground(
   fileName: string,
   bytesDone: number,
   bytesTotal: number,
+  itemCount: number,
 ): void {
-  NativeDaakBgSched.updateForegroundSync(transferId, deviceName, fileName, bytesDone, bytesTotal);
+  NativeDaakBgSched.updateForegroundSync(transferId, deviceName, fileName, bytesDone, bytesTotal, itemCount);
 }
 
 export function stopTransferForeground(): Promise<void> {

@@ -29,7 +29,8 @@ RCT_EXTERN_METHOD(updateForegroundSync:(NSString *)transferId
                   deviceName:(NSString *)deviceName
                   fileName:(NSString *)fileName
                   bytesDone:(double)bytesDone
-                  bytesTotal:(double)bytesTotal)
+                  bytesTotal:(double)bytesTotal
+                  itemCount:(double)itemCount)
 
 RCT_EXTERN_METHOD(stopForegroundSync:(RCTPromiseResolveBlock)resolve
                   reject:(RCTPromiseRejectBlock)reject)

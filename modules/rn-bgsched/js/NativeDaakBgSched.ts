@@ -33,7 +33,8 @@ export interface Spec extends TurboModule {
   /**
    * The progress of one transfer. Android: the notification. iOS: the Live
    * Activity, with no name. The native side passes at most one update each
-   * second.
+   * second. `itemCount` is the number of file items of the transfer. iOS
+   * shows it on the Live Activity. Android ignores it.
    */
   updateForegroundSync(
     transferId: string,
@@ -41,6 +42,7 @@ export interface Spec extends TurboModule {
     fileName: string,
     bytesDone: number,
     bytesTotal: number,
+    itemCount: number,
   ): void;
   stopForegroundSync(): Promise<void>;
   /**

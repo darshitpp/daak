@@ -54,6 +54,8 @@ final class LiveActivityGate {
   private var sending = false
   private var receiving = false
   private var bytes: [String: (done: Double, total: Double)] = [:]
+  /// The file count of each transfer since the activity started.
+  private var items: [String: Int] = [:]
 
   init(starter: ActivityStarter,
        areActivitiesEnabled: @escaping () -> Bool = { ActivityAuthorizationInfo().areActivitiesEnabled },
@@ -73,6 +75,7 @@ final class LiveActivityGate {
     guard areActivitiesEnabled() else { return }
     starter.endAll()
     bytes = [:]
+    items = [:]
     throttle = LiveActivityThrottle()
     let direction: DaakTransferAttributes.Direction =
       sending && receiving ? .both : (receiving ? .receiving : .sending)
@@ -84,9 +87,12 @@ final class LiveActivityGate {
     }
   }
 
-  func update(transferId: String, bytesDone: Double, bytesTotal: Double) {
+  /// `itemCount` is the number of file items of the transfer. A feed with no
+  /// count gives 0, and the widget then shows the transfer count.
+  func update(transferId: String, bytesDone: Double, bytesTotal: Double, itemCount: Int = 0) {
     guard running else { return }
     bytes[transferId] = (max(0, bytesDone), max(0, bytesTotal))
+    items[transferId] = max(0, itemCount)
     guard throttle.pass(now()) else { return }
     starter.update(state())
   }
@@ -96,6 +102,12 @@ final class LiveActivityGate {
     running = false
     starter.end(state())
     bytes = [:]
+    items = [:]
+  }
+
+  /// The file count of one feed post. A missing or invalid value gives 0.
+  static func itemCount(from info: [AnyHashable: Any]) -> Int {
+    max(0, info["itemCount"] as? Int ?? 0)
   }
 
   private func state() -> State {
@@ -104,6 +116,7 @@ final class LiveActivityGate {
     let percent = total > 0 ? Int(min(100, done * 100 / total)) : 0
     return State(percent: percent,
                  transferCount: bytes.count,
+                 itemCount: items.values.reduce(0, +),
                  sending: sending,
                  receiving: receiving,
                  title: DaakTransferTitle.title(sending: sending, receiving: receiving))

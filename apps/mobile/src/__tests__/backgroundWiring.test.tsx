@@ -130,7 +130,7 @@ describe('startEngine: the foreground service and the one subscription', () => {
     });
     emit({ type: 'transfer.progress', transferId: 'r', bytesDone: 3, bytesTotal: 9 });
     await waitFor(() =>
-      expect(updateTransferForeground).toHaveBeenLastCalledWith('r', 'Pixel', 'a.jpg', 3, 9),
+      expect(updateTransferForeground).toHaveBeenLastCalledWith('r', 'Pixel', 'a.jpg', 3, 9, 1),
     );
     list.mockRestore();
     devices.mockRestore();

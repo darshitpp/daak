@@ -33,7 +33,7 @@ import type { ReceivedPlaces } from '@daak/rn-notify/js/actions';
 // A deep import: notifyTitle.ts imports only a type. A test that mocks the
 // @daak/platform barrel still runs the real title tracker.
 import { createTransferTitle } from '@daak/platform/src/notifyTitle';
-import { createTransferProgress } from '@daak/platform/src/notifyProgress';
+import { createTransferProgress, fileCount, type TransferNames } from '@daak/platform/src/notifyProgress';
 import { isLibraryPath } from '@daak/ui';
 import { onReceived } from './shareNotifier';
 import { libraryOf, photosHost } from './photosHost';
@@ -250,21 +250,23 @@ async function notifyAfterRelocate(engine: DaakEngine, entry: InboxEntry): Promi
 }
 
 /**
- * The device name and the file name of one running transfer, for the
- * notification. A transfer of more than one item shows the item count. A
- * transfer with no row (a direct send) gives empty names.
+ * The device name, the file name and the file count of one running transfer,
+ * for the notification and the Live Activity. A transfer of more than one
+ * item shows the item count. A transfer with no row (a direct send) gives
+ * empty names and 0 files.
  */
 async function transferNames(
   engine: DaakEngine,
   transferId: string,
   row: TransferSummary | undefined,
-): Promise<{ deviceName: string; fileName: string }> {
-  if (!row) return { deviceName: '', fileName: '' };
+): Promise<TransferNames> {
+  if (!row) return { deviceName: '', fileName: '', itemCount: 0 };
+  const itemCount = fileCount(row);
   const deviceName = (await senderName(engine, row.peerDeviceId)) ?? '';
-  if (row.itemCount !== 1) return { deviceName, fileName: `${row.itemCount} items` };
+  if (row.itemCount !== 1) return { deviceName, fileName: `${row.itemCount} items`, itemCount };
   const page = await engine.listThread(row.peerDeviceId, { limit: 200 });
   const item = page.items.find((i) => i.transferId === transferId);
-  return { deviceName, fileName: item?.type === 'text' ? 'Text' : (item?.name ?? '') };
+  return { deviceName, fileName: item?.type === 'text' ? 'Text' : (item?.name ?? ''), itemCount };
 }
 
 /** The name of the sender, for the line of a batched share. Never throws. */
@@ -387,8 +389,9 @@ export async function startEngine(): Promise<void> {
     onTitle: (title) => void (title === null ? stopTransferForeground() : startTransferForeground(title)),
   });
   // The progress line of the same notification: the device name, the file
-  // name, and the bytes. The native side passes one update each second,
-  // computes the speed, and cleans the names.
+  // name, the bytes, and the file count. The iOS Live Activity shows the
+  // count. The row cache gives it. The native side passes one update each
+  // second, computes the speed, and cleans the names.
   const transferProgress = createTransferProgress({
     describe: async (id) => transferNames(engine, id, await activeRow(id)),
     onProgress: updateTransferForeground,

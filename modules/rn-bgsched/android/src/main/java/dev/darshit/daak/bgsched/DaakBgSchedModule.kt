@@ -86,6 +86,7 @@ class DaakBgSchedModule(private val ctx: ReactApplicationContext) :
    * The progress of one transfer, for the notification. DaakSyncService
    * passes at most one update each second and ignores it when the service
    * does not run. The names come from a peer: NotifyText cleans them.
+   * `itemCount` is for the iOS Live Activity. The notification ignores it.
    */
   override fun updateForegroundSync(
       transferId: String,
@@ -93,6 +94,7 @@ class DaakBgSchedModule(private val ctx: ReactApplicationContext) :
       fileName: String,
       bytesDone: Double,
       bytesTotal: Double,
+      @Suppress("UNUSED_PARAMETER") itemCount: Double,
   ) {
     DaakSyncService.progress(
         ctx, transferId, deviceName, fileName, bytesDone.toLong(), bytesTotal.toLong())

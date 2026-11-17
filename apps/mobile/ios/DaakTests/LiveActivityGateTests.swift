@@ -113,7 +113,7 @@ final class LiveActivityGateTests: XCTestCase {
     guard let state = starter.updates.last else { return XCTFail("no update reached the activity") }
     // The content state has exactly these fields, and none is a name.
     XCTAssertEqual(Mirror(reflecting: state).children.map(\.label),
-                   ["percent", "transferCount", "sending", "receiving", "title"])
+                   ["percent", "transferCount", "itemCount", "sending", "receiving", "title"])
     XCTAssertEqual(Mirror(reflecting: DaakTransferAttributes(direction: .sending)).children.map(\.label),
                    ["direction"])
     XCTAssertEqual(state.title, "Sending")
@@ -133,5 +133,42 @@ final class LiveActivityGateTests: XCTestCase {
     g.end()
     XCTAssertEqual(starter.updates.count, 0)
     XCTAssertEqual(starter.ends.count, 0)
+  }
+  // "the state sums the item counts of all active transfers"
+  // The count covers each transfer since the activity started, as the percent
+  // and transferCount do. The gate gets no end signal for one transfer: only
+  // `end()` clears the map. So the transfers of a new activity give a new sum.
+  func test_the_state_sums_the_item_counts_of_all_active_transfers() {
+    let g = gate()
+    g.start(title: "Sending and receiving")
+    g.update(transferId: "in", bytesDone: 1, bytesTotal: 10, itemCount: 3)
+    clock += 1
+    g.update(transferId: "out", bytesDone: 1, bytesTotal: 10, itemCount: 5)
+    XCTAssertEqual(starter.updates.last?.itemCount, 8)
+    XCTAssertEqual(starter.updates.last?.transferCount, 2)
+    // A second update of the same transfer replaces its count. It does not add.
+    clock += 1
+    g.update(transferId: "in", bytesDone: 5, bytesTotal: 10, itemCount: 3)
+    XCTAssertEqual(starter.updates.last?.itemCount, 8)
+    // The activity ends. The next activity counts only its own transfers.
+    g.end()
+    XCTAssertEqual(starter.ends.last?.itemCount, 8)
+    g.start(title: "Sending")
+    clock += 1
+    g.update(transferId: "out", bytesDone: 2, bytesTotal: 10, itemCount: 5)
+    XCTAssertEqual(starter.updates.last?.itemCount, 5)
+  }
+
+  // "a feed without itemCount gives 0"
+  func test_a_feed_without_itemCount_gives_0() {
+    XCTAssertEqual(LiveActivityGate.itemCount(from: [:]), 0)
+    XCTAssertEqual(LiveActivityGate.itemCount(from: ["itemCount": "x"]), 0)
+    XCTAssertEqual(LiveActivityGate.itemCount(from: ["itemCount": -2]), 0)
+    XCTAssertEqual(LiveActivityGate.itemCount(from: ["itemCount": 4]), 4)
+    let g = gate()
+    g.start(title: "Receiving")
+    g.update(transferId: "t1", bytesDone: 1, bytesTotal: 2)
+    XCTAssertEqual(starter.updates.last?.itemCount, 0)
+    XCTAssertEqual(starter.updates.last?.transferCount, 1)
   }
 }

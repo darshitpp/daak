@@ -83,9 +83,9 @@ describe('the foreground / drain / battery affordances', () => {
     expect(native.startForegroundSync.mock.calls).toEqual([['Sending'], ['Sending and receiving']]);
   });
 
-  it('passes the progress and the names through to the native service', () => {
-    updateTransferForeground('t1', 'Pixel', 'a.jpg', 10, 100);
-    expect(native.updateForegroundSync).toHaveBeenCalledWith('t1', 'Pixel', 'a.jpg', 10, 100);
+  it('passes the progress, the names and the item count through to the native service', () => {
+    updateTransferForeground('t1', 'Pixel', 'a.jpg', 10, 100, 3);
+    expect(native.updateForegroundSync).toHaveBeenCalledWith('t1', 'Pixel', 'a.jpg', 10, 100, 3);
   });
 
   it('stops the foreground service', async () => {

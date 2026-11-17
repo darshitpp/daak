@@ -24,8 +24,11 @@ struct DaakTransferAttributes: ActivityAttributes {
     /// The percent of all running transfers, from 0 to 100.
     var percent: Int
     /// The number of transfers since the activity started, also the transfers
-    /// that ended. It is not an item count: the JS feed has no item count.
+    /// that ended. The widget shows it when `itemCount` is 0.
     var transferCount: Int
+    /// The number of file items of the transfers since the activity started.
+    /// Text items do not count. A feed with no count gives 0.
+    var itemCount: Int
     var sending: Bool
     var receiving: Bool
     /// One of the 3 generic titles of `DaakTransferTitle`. Never a name.

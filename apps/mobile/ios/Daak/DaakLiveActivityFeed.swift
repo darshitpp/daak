@@ -5,8 +5,9 @@ import Foundation
 ///
 /// The JS calls are the Android foreground-service calls. No new JS API exists:
 ///  - `startForegroundSync(title)` starts the activity, or changes its title;
-///  - `updateForegroundSync(transferId, deviceName, fileName, done, total)`
-///    feeds the progress. DaakBgSched.swift drops both names before the post;
+///  - `updateForegroundSync(transferId, deviceName, fileName, done, total,
+///    itemCount)` feeds the progress and the file count. DaakBgSched.swift
+///    drops both names before the post;
 ///  - `stopForegroundSync()` ends the activity.
 ///
 /// The pod cannot import the app target, so DaakBgSched posts
@@ -39,7 +40,8 @@ import Foundation
         case "update":
           gate.update(transferId: info["transferId"] as? String ?? "",
                       bytesDone: info["bytesDone"] as? Double ?? 0,
-                      bytesTotal: info["bytesTotal"] as? Double ?? 0)
+                      bytesTotal: info["bytesTotal"] as? Double ?? 0,
+                      itemCount: LiveActivityGate.itemCount(from: info))
         case "stop":
           gate.end()
         default:

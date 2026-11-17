@@ -94,13 +94,18 @@ class DaakBgSched: RCTEventEmitter {
 
   /// The progress of the Live Activity. PRIVACY: the lock screen default shows
   /// no name, so the two name arguments stop here. They are not posted.
+  /// `itemCount` is the file count of the transfer. A value that is not a
+  /// finite number from 0 to 1,000,000 posts as 0 or as the limit.
   @objc func updateForegroundSync(_ transferId: String,
                                   deviceName: String,
                                   fileName: String,
                                   bytesDone: Double,
-                                  bytesTotal: Double) {
+                                  bytesTotal: Double,
+                                  itemCount: Double) {
+    let count = itemCount.isFinite ? Int(min(max(itemCount, 0), 1_000_000)) : 0
     DaakBgSched.post(["op": "update", "transferId": transferId,
-                      "bytesDone": bytesDone, "bytesTotal": bytesTotal])
+                      "bytesDone": bytesDone, "bytesTotal": bytesTotal,
+                      "itemCount": count])
   }
 
   /// Ends the Live Activity.
