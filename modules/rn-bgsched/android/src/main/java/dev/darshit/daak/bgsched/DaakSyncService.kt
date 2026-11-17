@@ -58,7 +58,8 @@ class DaakSyncService : Service() {
     private val throttle = NotifyThrottle(1000)
 
     // All state below is guarded by `lock`.
-    private var running = false
+    // The start, stop, and destroy decisions. See ServiceRunState.
+    private val runState = ServiceRunState()
     private var title: String = NotifyTitle.DEFAULT
     private var shown: Progress? = null
     // The opaque Cancel token of each transfer that shows a notification. The
@@ -78,7 +79,7 @@ class DaakSyncService : Service() {
     fun start(context: Context, label: String) {
       val update = synchronized(lock) {
         title = label
-        running
+        !runState.start()
       }
       if (update) {
         post(context)
@@ -93,6 +94,20 @@ class DaakSyncService : Service() {
             Intent(context, DaakSyncService::class.java).putExtra(EXTRA_LABEL, label))
       } catch (t: Throwable) {
         Log.w(TAG, "cannot start the transfer foreground service", t)
+        // No service came up. The next start must try again.
+        synchronized(lock) { runState.markStopping() }
+      }
+    }
+
+    /**
+     * The stop request of the module. It runs BEFORE stopService: onDestroy
+     * comes later on the main looper, and a start in that window must bring
+     * the service up again with startForegroundService.
+     */
+    fun markStopping() {
+      synchronized(lock) {
+        runState.markStopping()
+        clearProgress()
       }
     }
 
@@ -111,7 +126,7 @@ class DaakSyncService : Service() {
     ) {
       val now = SystemClock.elapsedRealtime()
       synchronized(lock) {
-        if (!running || !throttle.pass(now)) return
+        if (!runState.running || !throttle.pass(now)) return
         val prev = samples[transferId]
         val speed = if (prev == null) 0 else NotifyText.bytesPerSecond(prev.first, prev.second, done, now)
         samples[transferId] = done to now
@@ -145,7 +160,7 @@ class DaakSyncService : Service() {
 
     /** Replaces the running notification. No-op when the service does not run. */
     private fun post(context: Context) {
-      val n = synchronized(lock) { if (running) build(context) else null } ?: return
+      val n = synchronized(lock) { if (runState.running) build(context) else null } ?: return
       try {
         context.getSystemService(NotificationManager::class.java).notify(NOTIF_ID, n)
       } catch (t: Throwable) {
@@ -217,17 +232,29 @@ class DaakSyncService : Service() {
           PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     }
 
-    private fun stopped() {
+    /** Call with `lock` held. */
+    private fun clearProgress() {
+      shown = null
+      tokens.clear()
+      samples.clear()
+      throttle.reset()
+    }
+
+    /**
+     * The instance of `generation` is destroyed. A late onDestroy of an old
+     * instance after a new start changes nothing.
+     */
+    private fun stopped(generation: Int) {
       synchronized(lock) {
-        running = false
-        shown = null
-        tokens.clear()
-        samples.clear()
-        throttle.reset()
+        if (!runState.destroyed(generation)) return
+        clearProgress()
         title = NotifyTitle.DEFAULT
       }
     }
   }
+
+  // The generation of this instance. -1 until onStartCommand runs.
+  private var generation = -1
 
   override fun onBind(intent: Intent?): IBinder? = null
 
@@ -239,11 +266,11 @@ class DaakSyncService : Service() {
         synchronized(lock) {
           // A sticky restart has no intent. It keeps the last title.
           intent?.getStringExtra(EXTRA_LABEL)?.let { title = it }
+          generation = runState.onStartCommand()
           build(this)
         }
     try {
       startForeground(NOTIF_ID, notification)
-      synchronized(lock) { running = true }
     } catch (t: Throwable) {
       // Missing permission, or the OS refused the promotion. Either way the
       // transfer itself must not die: stopSelf so no foreground state is left
@@ -251,6 +278,7 @@ class DaakSyncService : Service() {
       // POST_NOTIFICATIONS does not throw here: the service runs and the
       // notification does not show.
       Log.w(TAG, "startForeground refused", t)
+      synchronized(lock) { runState.markStopping() }
       stopSelf()
     }
     // START_STICKY: a low-memory kill during a long transfer should come back
@@ -259,7 +287,7 @@ class DaakSyncService : Service() {
   }
 
   override fun onDestroy() {
-    stopped()
+    stopped(generation)
     // STOP_FOREGROUND_REMOVE, not DETACH: a transfer that ended must take its
     // notification with it, or the tray lies about work still in flight.
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {

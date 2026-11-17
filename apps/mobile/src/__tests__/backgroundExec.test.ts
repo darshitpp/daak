@@ -277,6 +277,20 @@ describe('the Android foreground service', () => {
     expect(service).toMatch(/setPublicVersion\(/);
   });
 
+  // Task 7 fix: the stop clears the run state BEFORE stopService. A start
+  // that comes before onDestroy then takes the startForegroundService branch.
+  // ServiceRunStateTest checks the sequences. This pins the wiring.
+  it('marks the stop before stopService, and starts through the run state', () => {
+    const module = stripComments(read(ktDir + 'DaakBgSchedModule.kt'));
+    const stop = module.slice(module.indexOf('override fun stopForegroundSync'));
+    const mark = stop.indexOf('DaakSyncService.markStopping()');
+    expect(mark).toBeGreaterThan(-1);
+    expect(mark).toBeLessThan(stop.indexOf('ctx.stopService('));
+    expect(service).toMatch(/!runState\.start\(\)/);
+    expect(service).toMatch(/stopped\(generation\)/);
+    expect(service).toMatch(/generation = runState\.onStartCommand\(\)/);
+  });
+
   // API 34+ THROWS ForegroundServiceStartException if a dataSync service starts
   // without this permission. minSdk is 26 and the permission is a normal one,
   // so it is declared unconditionally in the library manifest.

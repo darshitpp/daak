@@ -100,6 +100,9 @@ class DaakBgSchedModule(private val ctx: ReactApplicationContext) :
 
   override fun stopForegroundSync(promise: Promise) {
     DaakDrainWorker.setTransferActive(ctx, false)
+    // BEFORE stopService: a start that comes before onDestroy must use
+    // startForegroundService again (ServiceRunState).
+    DaakSyncService.markStopping()
     ctx.stopService(Intent(ctx, DaakSyncService::class.java))
     promise.resolve(null)
   }
