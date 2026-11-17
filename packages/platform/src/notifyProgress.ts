@@ -33,6 +33,8 @@ export interface TransferProgressDeps {
     bytesTotal: number,
     itemCount: number,
   ): void;
+  /** One transfer ended or the user stopped it. Safe for an unknown id. */
+  onFinish(transferId: string): void;
 }
 
 /**
@@ -42,6 +44,7 @@ export interface TransferProgressDeps {
  * The progress event has no names, so one lookup for each transfer gets them.
  * While the lookup runs, the newest progress waits. It goes out when the
  * answer comes. `transfer.done` and `transfer.failed` forget the transfer.
+ * The two terminal events and `forget` call `onFinish`.
  * The native side cleans the names (bidi marks, control characters, length).
  * `forget(id)` drops a transfer that the user stopped in the app. A late
  * progress event of a forgotten id is ignored (see `createTransferTitle`).
@@ -57,6 +60,7 @@ export function createTransferProgress(deps: TransferProgressDeps): TransferTrac
     forgotten.add(transferId);
     names.delete(transferId);
     waiting.delete(transferId);
+    deps.onFinish(transferId);
   };
   const track = (e: DaakEvent) => {
     if (e.type === 'transfer.progress') {
@@ -86,6 +90,7 @@ export function createTransferProgress(deps: TransferProgressDeps): TransferTrac
     if (e.type === 'transfer.done' || e.type === 'transfer.failed') {
       names.delete(e.transferId);
       waiting.delete(e.transferId);
+      deps.onFinish(e.transferId);
     }
   };
   return Object.assign(track, { forget });

@@ -8,6 +8,8 @@ import Foundation
 ///  - `updateForegroundSync(transferId, deviceName, fileName, done, total,
 ///    itemCount)` feeds the progress and the file count. DaakBgSched.swift
 ///    drops both names before the post;
+///  - `finishForegroundSync(transferId)` removes the file count of a transfer
+///    that ended;
 ///  - `stopForegroundSync()` ends the activity.
 ///
 /// The pod cannot import the app target, so DaakBgSched posts
@@ -42,6 +44,8 @@ import Foundation
                       bytesDone: info["bytesDone"] as? Double ?? 0,
                       bytesTotal: info["bytesTotal"] as? Double ?? 0,
                       itemCount: LiveActivityGate.itemCount(from: info))
+        case "finish":
+          gate.finish(transferId: info["transferId"] as? String ?? "")
         case "stop":
           gate.end()
         default:

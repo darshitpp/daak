@@ -36,6 +36,7 @@ jest.mock('@daak/platform', () => {
     startTransferForeground: jest.fn(async () => {}),
     stopTransferForeground: jest.fn(async () => {}),
     updateTransferForeground: jest.fn(),
+    finishTransferForeground: jest.fn(),
     routeInboxEntry: jest.fn(async () => {}),
     relocateReceivedFiles: jest.fn(async () => undefined),
     realReceiveDeps: { clipboard: { setString: jest.fn(async () => true) } },

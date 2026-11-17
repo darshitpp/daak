@@ -44,6 +44,11 @@ export interface Spec extends TurboModule {
     bytesTotal: number,
     itemCount: number,
   ): void;
+  /**
+   * One transfer ended (done, failed, or stopped in the app). iOS: the Live
+   * Activity removes its file count. Android: no-op.
+   */
+  finishForegroundSync(transferId: string): void;
   stopForegroundSync(): Promise<void>;
   /**
    * Wakes the engine's outbox. NOT a drain: the outbox worker has its own

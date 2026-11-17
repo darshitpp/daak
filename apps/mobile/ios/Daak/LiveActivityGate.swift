@@ -38,6 +38,7 @@ struct LiveActivityThrottle {
 ///    the running activity.
 ///  - `start` ends a stale activity from an earlier launch before the request.
 ///  - `update` passes at most once a second.
+///  - `finish` removes the file count of one transfer.
 ///  - A request that throws leaves the gate off. It logs nothing.
 ///  - The content state holds no name: see DaakTransferAttributes.swift.
 ///
@@ -94,6 +95,14 @@ final class LiveActivityGate {
     bytes[transferId] = (max(0, bytesDone), max(0, bytesTotal))
     items[transferId] = max(0, itemCount)
     guard throttle.pass(now()) else { return }
+    starter.update(state())
+  }
+
+  /// One transfer ended. Its file count leaves the sum. Its bytes stay, so the
+  /// percent does not change. An unknown id or a second call does nothing.
+  /// The change is shown at once: a transfer ends one time only.
+  func finish(transferId: String) {
+    guard running, items.removeValue(forKey: transferId) != nil else { return }
     starter.update(state())
   }
 

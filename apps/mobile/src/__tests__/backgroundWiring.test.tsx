@@ -26,6 +26,7 @@ jest.mock('@daak/platform', () => ({
   startTransferForeground: jest.fn(async () => {}),
   stopTransferForeground: jest.fn(async () => {}),
   updateTransferForeground: jest.fn(),
+  finishTransferForeground: jest.fn(),
   enqueueDrain: jest.fn(async () => {}),
   requestBatteryExemption: jest.fn(async () => {}),
   sweepPickedCopies: jest.fn(async () => {}),
@@ -37,6 +38,7 @@ import {
   requestBatteryExemption,
   startTransferForeground,
   stopTransferForeground,
+  finishTransferForeground,
   sweepPickedCopies,
   updateTransferForeground,
 } from '@daak/platform';
@@ -135,6 +137,15 @@ describe('startEngine: the foreground service and the one subscription', () => {
     list.mockRestore();
     devices.mockRestore();
     thread.mockRestore();
+  });
+
+  // The Live Activity removes the file count of a transfer that ends.
+  it('finishes the file count of a transfer that ends or fails', async () => {
+    await startEngine();
+    emit({ type: 'transfer.done', transferId: 'a' });
+    emit({ type: 'transfer.failed', transferId: 'b', error: 'peer went away' });
+    expect(finishTransferForeground).toHaveBeenCalledWith('a');
+    expect(finishTransferForeground).toHaveBeenCalledWith('b');
   });
 
   // transfer.failed is the other terminal arm. Missing it leaves a permanent

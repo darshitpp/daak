@@ -7,6 +7,7 @@ vi.mock('@daak/rn-bgsched', () => ({
     scheduleProcessing: vi.fn(async () => {}),
     startForegroundSync: vi.fn(async () => {}),
     updateForegroundSync: vi.fn(),
+    finishForegroundSync: vi.fn(),
     stopForegroundSync: vi.fn(async () => {}),
     enqueueDrain: vi.fn(async () => {}),
     requestBatteryExemption: vi.fn(async () => {}),
@@ -19,6 +20,7 @@ import NativeDaakBgSched from '@daak/rn-bgsched';
 import {
   DAAK_BG_IDENTIFIERS,
   enqueueDrain,
+  finishTransferForeground,
   initBackgroundSync,
   requestBatteryExemption,
   startTransferForeground,
@@ -86,6 +88,11 @@ describe('the foreground / drain / battery affordances', () => {
   it('passes the progress, the names and the item count through to the native service', () => {
     updateTransferForeground('t1', 'Pixel', 'a.jpg', 10, 100, 3);
     expect(native.updateForegroundSync).toHaveBeenCalledWith('t1', 'Pixel', 'a.jpg', 10, 100, 3);
+  });
+
+  it('passes the end of one transfer through to the native side', () => {
+    finishTransferForeground('t1');
+    expect(native.finishForegroundSync).toHaveBeenCalledWith('t1');
   });
 
   it('stops the foreground service', async () => {

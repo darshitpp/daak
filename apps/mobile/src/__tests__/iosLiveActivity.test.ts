@@ -72,6 +72,13 @@ describe('the Live Activity carries no name', () => {
     expect(code(body.slice(body.indexOf('{')))).not.toMatch(/deviceName|fileName/);
   });
 
+  it('posts the end of one transfer and the app feeds it to the gate', () => {
+    expect(code(pod)).toMatch(/@objc func finishForegroundSync\(_ transferId: String\)/);
+    expect(code(pod)).toContain('"op": "finish"');
+    expect(code(feed)).toContain('case "finish":');
+    expect(code(feed)).toContain('gate.finish(transferId:');
+  });
+
   it('uses the same notification name in the pod and the app', () => {
     const re = /Notification\.Name\("([^"]+)"\)/;
     expect(pod.match(re)?.[1]).toBe('dev.darshit.daak.liveActivity');

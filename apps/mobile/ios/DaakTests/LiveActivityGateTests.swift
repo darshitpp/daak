@@ -135,10 +135,44 @@ final class LiveActivityGateTests: XCTestCase {
     XCTAssertEqual(starter.ends.count, 0)
   }
   // "the state sums the item counts of all active transfers"
-  // The count covers each transfer since the activity started, as the percent
-  // and transferCount do. The gate gets no end signal for one transfer: only
-  // `end()` clears the map. So the transfers of a new activity give a new sum.
+  // 3 and 5 give 8. When the transfer with 3 files finishes, the count is 5.
+  // The bytes of the finished transfer stay, so the percent does not change.
   func test_the_state_sums_the_item_counts_of_all_active_transfers() {
+    let g = gate()
+    g.start(title: "Sending and receiving")
+    g.update(transferId: "A", bytesDone: 10, bytesTotal: 10, itemCount: 3)
+    clock += 1
+    g.update(transferId: "B", bytesDone: 0, bytesTotal: 10, itemCount: 5)
+    XCTAssertEqual(starter.updates.last?.itemCount, 8)
+    XCTAssertEqual(starter.updates.last?.percent, 50)
+    let before = starter.updates.count
+    g.finish(transferId: "A")
+    XCTAssertEqual(starter.updates.count, before + 1)
+    XCTAssertEqual(starter.updates.last?.itemCount, 5)
+    XCTAssertEqual(starter.updates.last?.percent, 50)
+    XCTAssertEqual(starter.updates.last?.transferCount, 2)
+  }
+
+  // "finish is safe for an unknown id and a second finish changes nothing"
+  func test_finish_of_an_unknown_id_or_a_second_finish_changes_nothing() {
+    let g = gate()
+    g.finish(transferId: "A")
+    XCTAssertEqual(starter.updates.count, 0)
+    g.start(title: "Sending")
+    g.update(transferId: "A", bytesDone: 1, bytesTotal: 10, itemCount: 3)
+    clock += 1
+    g.update(transferId: "B", bytesDone: 1, bytesTotal: 10, itemCount: 5)
+    g.finish(transferId: "A")
+    let after = starter.updates.count
+    g.finish(transferId: "A")
+    g.finish(transferId: "nobody")
+    XCTAssertEqual(starter.updates.count, after)
+    XCTAssertEqual(starter.updates.last?.itemCount, 5)
+  }
+
+  // A new activity after `end()` counts only its own transfers. A repeat
+  // update of one transfer replaces its count and does not add to it.
+  func test_a_new_activity_counts_only_its_own_transfers() {
     let g = gate()
     g.start(title: "Sending and receiving")
     g.update(transferId: "in", bytesDone: 1, bytesTotal: 10, itemCount: 3)

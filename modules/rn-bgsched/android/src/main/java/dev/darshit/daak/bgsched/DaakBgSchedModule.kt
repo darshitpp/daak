@@ -100,6 +100,9 @@ class DaakBgSchedModule(private val ctx: ReactApplicationContext) :
         ctx, transferId, deviceName, fileName, bytesDone.toLong(), bytesTotal.toLong())
   }
 
+  /** The iOS Live Activity uses this call. The notification has no file count. */
+  override fun finishForegroundSync(@Suppress("UNUSED_PARAMETER") transferId: String) {}
+
   override fun stopForegroundSync(promise: Promise) {
     DaakDrainWorker.setTransferActive(ctx, false)
     // BEFORE stopService: a start that comes before onDestroy must use

@@ -62,6 +62,14 @@ export function updateTransferForeground(
   NativeDaakBgSched.updateForegroundSync(transferId, deviceName, fileName, bytesDone, bytesTotal, itemCount);
 }
 
+/**
+ * One transfer ended. On iOS the Live Activity removes its file count. The
+ * bytes and the percent stay. On Android it does nothing.
+ */
+export function finishTransferForeground(transferId: string): void {
+  NativeDaakBgSched.finishForegroundSync(transferId);
+}
+
 export function stopTransferForeground(): Promise<void> {
   return NativeDaakBgSched.stopForegroundSync();
 }

@@ -22,6 +22,7 @@ import {
   stopTransferForeground,
   sweepPickedCopies,
   updateTransferForeground,
+  finishTransferForeground,
   syncShortcutTargets,
 } from '@daak/platform';
 import type { DaakEngine, InboxEntry, TransferSummary } from '@daak/core';
@@ -395,6 +396,7 @@ export async function startEngine(): Promise<void> {
   const transferProgress = createTransferProgress({
     describe: async (id) => transferNames(engine, id, await activeRow(id)),
     onProgress: updateTransferForeground,
+    onFinish: finishTransferForeground,
   });
   forgetCanceledTransfer = (id) => {
     transferTitle.forget(id);

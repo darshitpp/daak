@@ -9,13 +9,14 @@ const progress = (transferId: string, bytesDone: number, bytesTotal = 100) =>
 describe('createTransferProgress', () => {
   const setup = (names: Record<string, TransferNames>) => {
     const onProgress = vi.fn();
+    const onFinish = vi.fn();
     const describeTransfer = vi.fn(async (id: string) => {
       const n = names[id];
       if (!n) throw new Error('no row');
       return n;
     });
-    const track = createTransferProgress({ describe: describeTransfer, onProgress });
-    return { track, onProgress, describeTransfer };
+    const track = createTransferProgress({ describe: describeTransfer, onProgress, onFinish });
+    return { track, onProgress, onFinish, describeTransfer };
   };
 
   it('sends each progress with the names of its transfer', async () => {
@@ -89,6 +90,28 @@ describe('createTransferProgress', () => {
     track(progress('b', 20));
     expect(onProgress).toHaveBeenLastCalledWith('b', 'Mac', 'b.jpg', 20, 100, 1);
     expect(onProgress.mock.calls.filter((c) => c[0] === 'a')).toHaveLength(1);
+  });
+
+  it('finishes the transfer on done and on failed', async () => {
+    const { track, onFinish } = setup({
+      a: { deviceName: 'Pixel', fileName: 'a.jpg', itemCount: 3 },
+      b: { deviceName: 'Mac', fileName: 'b.jpg', itemCount: 5 },
+    });
+    track(progress('a', 10));
+    track(progress('b', 10));
+    await flush();
+    track({ type: 'transfer.done', transferId: 'a' });
+    expect(onFinish.mock.calls).toEqual([['a']]);
+    track({ type: 'transfer.failed', transferId: 'b', error: 'x' } as never);
+    expect(onFinish.mock.calls).toEqual([['a'], ['b']]);
+  });
+
+  it('finishes the transfer on an in-app stop', async () => {
+    const { track, onFinish } = setup({ t1: { deviceName: 'Pixel', fileName: 'a.jpg', itemCount: 1 } });
+    track(progress('t1', 10));
+    await flush();
+    track.forget('t1');
+    expect(onFinish).toHaveBeenCalledWith('t1');
   });
 
   it('passes the item count of the transfer with each progress', async () => {
