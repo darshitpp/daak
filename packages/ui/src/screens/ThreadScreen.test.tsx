@@ -1,5 +1,5 @@
 import React from 'react';
-import { Keyboard, KeyboardAvoidingView, ScrollView, StyleSheet, type StyleProp, type ViewStyle } from 'react-native';
+import { Dimensions, Keyboard, KeyboardAvoidingView, ScrollView, StyleSheet, type StyleProp, type ViewStyle } from 'react-native';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react-native';
 import type { DaakEngine, DaakEvent, DeviceInfo, TransferSummary } from '@daak/core';
 import { EngineProvider } from '../EngineContext';
@@ -7,6 +7,7 @@ import { fakeEngine } from '../testing/fakeEngine';
 import { threadItem, threadPage } from '../testing/threadFixtures';
 import { ToastProvider } from '../components/Toast';
 import { Note } from '../components/ds';
+import { FOLDER_HEAD_H } from '../components/FileTree';
 import { ThreadScreen, splitExt, type MediaRef } from './ThreadScreen';
 import type { BatchRowStatus } from './ThreadScreen';
 import * as progressModule from '../state/progress';
@@ -1234,6 +1235,37 @@ describe('ThreadScreen folder staging', () => {
     expect(screen.getByText('img.jpg')).toBeTruthy();
     expect(screen.queryByText('notes.txt')).toBeNull();
   });
+
+  // The sheet title and the Done button: about 120 pt (review finding of Task 10b).
+  const SHEET_CHROME = 120;
+
+  it.each([1, 10, 50].flatMap((loose) => [0, 1, 3, 10].map((listedCount) => [loose, listedCount] as const)))(
+    'the review sheet never grows past the window height (%i loose files, %i listed folders)',
+    async (loose, listedCount) => {
+      const height = Dimensions.get('window').height;
+      const looseFiles = Array.from({ length: loose }, (_, i) => `/u/f${i}.pdf`);
+      const dirs = Array.from({ length: listedCount }, (_, i) => `/u/dir${i}`);
+      const folderStats = jest.fn(async (p: string) =>
+        dirs.includes(p) ? { files: 3000, bytes: 10, list: Array.from({ length: 50 }, (_, i) => ({ path: `s/${i}.txt`, size: 1 })) } : null);
+      mount(fakeEngine([peer]), { onPickFiles: async () => [...looseFiles, ...dirs], folderStats });
+      await screen.findByText('Nothing here yet');
+      fireEvent.press(screen.getByTestId('pick-files'));
+      await waitFor(() => expect(folderStats).toHaveBeenCalledTimes(loose + listedCount));
+      if (loose + listedCount > 3) fireEvent.press(await screen.findByTestId('files-review'));
+      else if (listedCount > 0) fireEvent.press(await screen.findByTestId('open-dir0'));
+      else return; // 1 loose file has no review sheet to open.
+      const scroll = await screen.findByTestId('review-scroll');
+      const trees = screen.queryAllByTestId('file-tree');
+      expect(trees.length).toBe(listedCount > 0 ? 1 : 0);
+      const scrollH = Number(flat(scroll.props.style).maxHeight);
+      const treeH = trees.length === 1 ? Number(flat(trees[0].props.style).maxHeight) + FOLDER_HEAD_H : 0;
+      expect(scrollH + treeH + SHEET_CHROME).toBeLessThan(height);
+      // Every shut folder header is in the one scroll list, so its count does not add height.
+      for (let i = 1; i < listedCount; i += 1) {
+        expect(within(scroll).getByTestId(`review-folder-dir${i}`)).toBeTruthy();
+      }
+    },
+  );
 
   it('lists a folder as one row in the review sheet', async () => {
     const host = phone();

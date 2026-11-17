@@ -16,7 +16,7 @@ import type { DaakEvent, DeviceInfo, ThreadItem, TransferSummary } from '@daak/c
 import { useEngine } from '../EngineContext';
 import { Bubble, bubbleKind } from '../components/Bubble';
 import { FolderBubble, PillBubble } from '../components/FolderBubble';
-import { FolderReview } from '../components/FileTree';
+import { FolderReview, reviewHeights } from '../components/FileTree';
 import { FolderSheet } from '../components/FolderSheet';
 import { memoThumbs, visibleKeys } from '../components/Preview';
 import { Sheet } from '../components/Sheet';
@@ -616,6 +616,9 @@ export function ThreadScreen({
   // The staged folders with a file list, and the one whose tree the review sheet shows.
   const listed = files.filter((p) => folders[p]?.list !== undefined);
   const openPath = reviewOpen === '' ? '' : reviewOpen !== null && listed.includes(reviewOpen) ? reviewOpen : listed[0];
+  // The listed folder whose tree shows. With 1 listed folder, its tree always shows.
+  const treePath = listed.length === 1 ? listed[0] : listed.find((p) => p === openPath);
+  const heights = reviewHeights(windowHeight, treePath !== undefined);
 
   // Marks each path that is a folder. A path that is not a folder gets no entry.
   const measure = async (paths: string[]) => {
@@ -930,6 +933,23 @@ export function ThreadScreen({
       </View>
     );
   }
+
+  // A listed folder in the review sheet. With 2 or more listed folders, a tap on the name opens or shuts its tree.
+  const reviewFolder = (p: string, open: boolean) => (
+    <FolderReview
+      key={p}
+      name={base(p)}
+      count={folders[p].files}
+      bytes={folders[p].bytes}
+      files={folders[p].list}
+      root={p}
+      thumb={thumb}
+      maxHeight={heights.tree}
+      open={open}
+      onToggle={listed.length > 1 ? () => setReviewOpen(open ? '' : p) : undefined}
+      action={<Btn label="Remove" accessibilityLabel={`Remove ${base(p)}`} size="sm" variant="quiet" testID={`review-remove-${base(p)}`} onPress={() => remove(p)} />}
+    />
+  );
 
   // A folder chip has two targets: the name opens the review sheet, the x removes the folder.
   const folderChip = (p: string) => (
@@ -1362,7 +1382,9 @@ export function ThreadScreen({
         onClose={() => setReviewing(false)}
         actions={<Btn label="Done" variant="quiet" block onPress={() => setReviewing(false)} testID="files-review-done" />}
       >
-        <ScrollView style={{ maxHeight: Math.min(320, windowHeight * 0.4) }} keyboardShouldPersistTaps="handled">
+        {/* One height budget: the loose rows and the shut folder headers scroll in one list.
+            Only the open tree is outside it, because a virtual list must not be inside a ScrollView. */}
+        <ScrollView testID="review-scroll" style={{ maxHeight: heights.scroll }} keyboardShouldPersistTaps="handled">
           <View style={ui.list}>
             {files.filter((p) => folders[p]?.list === undefined).map((p) => (
               <View key={p} style={ui.listRow}>
@@ -1395,28 +1417,9 @@ export function ThreadScreen({
               </View>
             ))}
           </View>
+          {listed.filter((p) => p !== treePath).map((p) => reviewFolder(p, false))}
         </ScrollView>
-        {/* A folder with a file list shows its tree. The tree is a virtual list, so it stays outside the ScrollView.
-            With 2 or more listed folders, one tree shows at a time, so the trees together keep one height. */}
-        {files.map((p) => {
-          const f = folders[p];
-          if (f?.list === undefined) return null;
-          return (
-            <FolderReview
-              key={p}
-              name={base(p)}
-              count={f.files}
-              bytes={f.bytes}
-              files={f.list}
-              root={p}
-              thumb={thumb}
-              maxHeight={Math.min(320, windowHeight * 0.4)}
-              open={listed.length < 2 || openPath === p}
-              onToggle={listed.length > 1 ? () => setReviewOpen(openPath === p ? '' : p) : undefined}
-              action={<Btn label="Remove" accessibilityLabel={`Remove ${base(p)}`} size="sm" variant="quiet" testID={`review-remove-${base(p)}`} onPress={() => remove(p)} />}
-            />
-          );
-        })}
+        {treePath !== undefined ? reviewFolder(treePath, true) : null}
       </Sheet>
 
       {openFolder !== undefined ? (

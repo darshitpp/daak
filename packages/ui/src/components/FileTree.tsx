@@ -132,6 +132,25 @@ export function FileTree({ items, maxHeight, thumb, sub, trail, fillOf }: {
 
 const VIEWABLE = { itemVisiblePercentThreshold: 10 };
 
+/** The part of the window height that the review sheet body uses when a tree is open. */
+export const REVIEW_BODY = 0.6;
+/** The fixed height of the open folder header: the name, the count line, and the "Showing" line. */
+export const FOLDER_HEAD_H = 96;
+
+/**
+ * The review sheet heights. Without an open tree, the scroll list keeps its
+ * old cap. With an open tree, the scroll list, the open folder header, and the
+ * tree share one budget of REVIEW_BODY of the window height. The number of
+ * files and folders does not change the budget, because every row except the
+ * open tree is in the scroll list.
+ */
+export function reviewHeights(windowHeight: number, treeOpen: boolean): { scroll: number; tree: number } {
+  if (!treeOpen) return { scroll: Math.min(320, windowHeight * 0.4), tree: 0 };
+  const room = Math.max(0, windowHeight * REVIEW_BODY - FOLDER_HEAD_H);
+  const tree = Math.min(320, room * 0.6);
+  return { scroll: Math.min(320, room - tree), tree };
+}
+
 /**
  * One staged folder in the review sheet: the name, the count, and the size.
  * With `files` (the paths below the folder) it also shows the tree. Without
