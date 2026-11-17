@@ -1950,6 +1950,14 @@ describe('ThreadScreen add photos', () => {
     expect(screen.getByText('Add Photos or Videos')).toBeTruthy();
   });
 
+  it('the add sheet has no Add title', async () => {
+    mount(fakeEngine([peer]), host());
+    await screen.findByText('Nothing here yet');
+    fireEvent.press(screen.getByTestId('pick-files'));
+    expect(screen.getByTestId('pick-menu-photos')).toBeTruthy();
+    expect(screen.queryByText('Add')).toBeNull();
+  });
+
   it('no media prop shows no Add Photos or Videos button', async () => {
     const { media: _unused, ...rest } = host();
     mount(fakeEngine([peer]), rest);

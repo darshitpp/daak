@@ -1486,7 +1486,7 @@ export function ThreadScreen({
 
       {/* Design add-sheet.html: the host capability picks the rows. iOS and macOS
           give the merged picker: 2 rows. Android gives Files and Folder: 3 rows. */}
-      <Sheet open={menuOpen} title="Add" onClose={() => setMenuOpen(false)}>
+      <Sheet open={menuOpen} onClose={() => setMenuOpen(false)}>
         <View style={ui.stackSm}>
           {media ? <MenuRow title="Add Photos or Videos" sub="From your library" onPress={pickMedia} testID="pick-menu-photos" /> : null}
           {canAlbums ? (

@@ -54,7 +54,7 @@ const styles = StyleSheet.create({ root: { flex: 1 } });
 
 export function Sheet({ open, title, onClose, children, actions }: {
   open: boolean;
-  title: string;
+  title?: string;
   onClose: () => void;
   children?: React.ReactNode;
   actions?: React.ReactNode;
@@ -83,7 +83,7 @@ export function Sheet({ open, title, onClose, children, actions }: {
       />
       <View style={ui.sheet} accessibilityViewIsModal>
         <View style={ui.sheetHead}>
-          <Text style={[ui.h2, ui.fill]} accessibilityRole="header">{title}</Text>
+          {title ? <Text style={[ui.h2, ui.fill]} accessibilityRole="header">{title}</Text> : <View style={ui.fill} />}
           <Pressable accessibilityRole="button" accessibilityLabel="Close" onPress={onClose} style={ui.iconbtn}>
             <Text style={ui.appbarGlyph}>×</Text>
           </Pressable>
