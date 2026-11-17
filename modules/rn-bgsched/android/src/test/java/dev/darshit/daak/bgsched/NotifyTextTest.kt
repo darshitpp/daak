@@ -27,6 +27,10 @@ class NotifyTextTest {
     assertEquals("invoicegpj.exe", NotifyText.cleanName(fake))
     val all = "a‪b‫c‬d‭e⁦f⁧g⁨h⁩i‎j‏k\u0000l\u0007m\nn\u007Fo\u009Fp"
     assertEquals("abcdefghijklmnop", NotifyText.cleanName(all))
+    // U+061C (Arabic letter mark), U+2028 (line separator), and U+2029
+    // (paragraph separator). The JS cleanName removes the same set.
+    val more = "a\u061Cb\u2028c\u2029d"
+    assertEquals("abcd", NotifyText.cleanName(more))
   }
 
   @Test

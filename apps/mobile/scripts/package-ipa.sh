@@ -56,10 +56,13 @@ test -d "$APP"
 # The archive is unsigned. It has no signature and Xcode writes no .xcent file.
 # So the check reads the entitlements file that CODE_SIGN_ENTITLEMENTS selects
 # for this build. A signer that uses this project requests those entitlements.
+# The awk reads to the end of its input. An `exit` closes the pipe early, and
+# xcodebuild then dies on SIGPIPE. Under `set -o pipefail` that stops the
+# release with no message. `found` keeps the first match only.
 ENT_REL="$(xcodebuild -workspace apps/mobile/ios/Daak.xcworkspace \
   -scheme Daak -configuration Release -sdk iphoneos \
   DAAK_EMBED_PAID_TARGETS=NO -showBuildSettings 2>/dev/null |
-  awk '/^Build settings for action .* and target /{t = $NF} t == "Daak:" && $1 == "CODE_SIGN_ENTITLEMENTS" {print $3; exit}')"
+  awk '/^Build settings for action .* and target /{t = $NF} t == "Daak:" && $1 == "CODE_SIGN_ENTITLEMENTS" && !found {print $3; found = 1}')"
 if [ -z "$ENT_REL" ] || [ ! -f "apps/mobile/ios/$ENT_REL" ]; then
   echo "package-ipa: cannot resolve CODE_SIGN_ENTITLEMENTS for the Daak target." >&2
   exit 1

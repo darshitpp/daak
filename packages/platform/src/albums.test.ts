@@ -103,6 +103,33 @@ describe('albums', () => {
     s.driver.dispose();
   });
 
+  // Final review A4: the skipped count lives in memory. When the plan ends,
+  // the screen reads the count once with `takeSkipped`, then it is gone.
+  it('a finished album plan with skipped items shows one final notice', async () => {
+    const assets = fakeAssets(20);
+    const src = fakeMediaSource({ assets, failing: new Set(['ph:a3', 'ph:a15']) });
+    registered = { DaakShare: src.native };
+    const s = setup({ media: src.media });
+    await s.driver.start(PEER, await albumRefs('all'), ALBUM_SEND);
+    // The plan runs. Nothing to tell yet.
+    expect(s.driver.takeSkipped(PEER)).toBe(0);
+    await drive(s);
+    expect(s.driver.status(PEER)).toBeNull();
+    expect(s.driver.takeSkipped(PEER)).toBe(2);
+    expect(s.driver.takeSkipped(PEER)).toBe(0);
+    s.driver.dispose();
+  });
+
+  it('a finished plan with no skipped item has no notice', async () => {
+    const src = fakeMediaSource({ assets: fakeAssets(4) });
+    registered = { DaakShare: src.native };
+    const s = setup({ media: src.media });
+    await s.driver.start(PEER, await albumRefs('all'), ALBUM_SEND);
+    await drive(s);
+    expect(s.driver.takeSkipped(PEER)).toBe(0);
+    s.driver.dispose();
+  });
+
   it('a Live Photo gives 2 items', async () => {
     const src = fakeMediaSource({ assets: [{ id: 'live', size: MIB, live: true }] });
     registered = { DaakShare: src.native };
@@ -206,5 +233,21 @@ describe('albums', () => {
     registered = { DaakShare: fakeMediaSource().native };
     expect(albumsAvailable()).toBe(true);
     expect(await albumAccess()).toBe('full');
+  });
+
+  // Final review A3 (c): a failed native read is not an answer. The picker
+  // keeps the last state, so this layer must not turn the failure into
+  // `denied`. An unknown word is an answer and still reads as `denied`.
+  it('a rejected access read keeps the last state and does not cancel staging', async () => {
+    const native = {
+      ...fakeMediaSource().native,
+      albumAccess: vi.fn(async (): Promise<string> => {
+        throw new Error('E_BUSY');
+      }),
+    };
+    registered = { DaakShare: native };
+    await expect(albumAccess()).rejects.toThrow('E_BUSY');
+    native.albumAccess = vi.fn(async () => 'surprise');
+    expect(await albumAccess()).toBe('denied');
   });
 });

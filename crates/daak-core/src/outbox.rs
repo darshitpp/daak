@@ -207,13 +207,12 @@ impl OutboxWorker {
                     _ => db.due_outbox(now),
                 };
                 if let Ok(due) = due {
-                    for mut row in due {
+                    for row in due {
                         // Only the caller that won the pending->sending claim drains
                         // it, so two concurrent workers cannot deliver a row twice.
+                        // The claim does not start the delivery clock. The drain
+                        // starts it when the row gets the session.
                         if db.mark_outbox_sending_at(&row.id, now).unwrap_or(false) {
-                            // The claim wrote `now` only when the row had no
-                            // clock. Keep the copy equal to the stored value.
-                            row.first_dial_at.get_or_insert(now);
                             drain(row, waker.clone());
                         }
                     }

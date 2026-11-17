@@ -1241,12 +1241,18 @@ describe('Android folder pick, copy, and stats', () => {
     expect(methods.length).toBeGreaterThan(3);
     // Task 11: the merged picker is iOS only (user ruling, option B). It must
     // stay optional in the Spec, so the Java Spec does not make it abstract.
+    // Final review B4: the RN 0.83 codegen gives an optional method an empty
+    // Java body, so a call on Android never settles. The Kotlin module
+    // overrides it and rejects with a fixed code and a fixed message.
     const iosOnly = ['pickFilesOrFolders'];
     for (const m of iosOnly.filter((x) => methods.includes(x))) {
       expect(spec).toMatch(new RegExp(`^ {2}${m}\\?\\(`, 'm'));
-      expect(kt).not.toMatch(new RegExp(`fun ${m}\\(`));
+      const fn = body(kt, `override fun ${m}(promise: Promise)`);
+      expect(fn).toMatch(/promise\.reject\("E_UNSUPPORTED", "[^"$]+"\)/);
+      expect(fn).not.toMatch(/resolve\(/);
     }
-    for (const m of methods.filter((x) => !iosOnly.includes(x))) expect(kt).toMatch(new RegExp(`override fun ${m}\\(`));
+    // Every Spec method, the optional one too, has a Kotlin override.
+    for (const m of methods) expect(kt).toMatch(new RegExp(`override fun ${m}\\(`));
   });
 
   it('opens ACTION_OPEN_DOCUMENT_TREE with its own request code', () => {
@@ -2276,6 +2282,48 @@ describe('album methods (Task 12b)', () => {
     expect(probe).toContain('PHPhotosError.Code.networkAccessRequired');
     expect(probe).not.toContain('isNetworkAccessAllowed = true');
     expect(swift).toContain('static let maxOpenProbes = 16');
+  });
+
+  // Final review B6 (a): a large album must not hold the refs read for a
+  // long time. The whole probe stops after 30 s. A resource with no answer
+  // stays nil ("not known"), and albumRefs treats nil as local. So nothing is
+  // skipped by mistake, and nothing blocks. The 10 s deadline of each probe stays.
+  it('the iOS iCloud probe stops at a total deadline of 30 s', () => {
+    expect(swift).toContain('static let probeTotalDeadline: TimeInterval = 30');
+    expect(swift).toContain('static let probeDeadline: TimeInterval = 10');
+    const local = fnOf(swift, 'static func probeLocal(');
+    expect(local).toContain('let end = DispatchTime.now() + probeTotalDeadline');
+    expect(local).toMatch(/gate\.wait\(timeout: end\) == \.timedOut/);
+    expect(local).toMatch(/group\.wait\(timeout: end\)/);
+    expect(local).not.toMatch(/group\.wait\(\)/);
+    expect(local).not.toMatch(/gate\.wait\(\)/);
+    // A late answer writes under the lock, and the result is a copy under the lock.
+    expect(local).toMatch(/lock\.lock\(\)\s*let out = results\s*lock\.unlock\(\)/);
+    // Only a clear "needs the network" answer is iCloud.
+    expect(fnOf(swift, '@objc func albumRefs(')).toContain('let iCloud = local[i] == false');
+  });
+
+  // Final review B6 (b): Daak shows its own limited-access banner. The
+  // system alert that iOS shows on each launch with limited access is off.
+  it('the iOS app turns off the automatic limited-access alert', () => {
+    const plist = read(repo + 'apps/mobile/ios/Daak/Info.plist');
+    expect(plist).toMatch(/<key>PHPhotoLibraryPreventAutomaticLimitedAccessAlert<\/key>\s*<true\/>/);
+  });
+
+  // Final review B5: the activity can be recreated while the permission
+  // dialog shows (a rotation). The open request must not stay forever.
+  it('Android settles the open album request on destroy and replaces a stale one', () => {
+    expect(kt).toMatch(/class DaakShareModule\([^)]*\)\s*:\s*NativeDaakShareSpec\(ctx\),[^{]*LifecycleEventListener/);
+    expect(kt).toContain('ctx.addLifecycleEventListener(this)');
+    const destroy = fnOf(kt, 'override fun onHostDestroy(');
+    expect(destroy).toMatch(/albumRequest\.take\(\)\?\.resolve\(albumState\(\)\)/);
+    const inval = fnOf(kt, 'override fun invalidate(');
+    expect(inval).toMatch(/albumRequest\.take\(\)\?\.resolve\(albumState\(\)\)/);
+    expect(inval).toContain('ctx.removeLifecycleEventListener(this)');
+    const req = fnOf(kt, 'override fun requestAlbumAccess(');
+    expect(req).toContain('albumRequest.isOpen(');
+    expect(req).toMatch(/albumRequest\.open\(promise, [^)]*\)\?\.resolve\(now\)/);
+    expect(kt).not.toContain('albumPromise');
   });
 
   it('an album ref uses the token model of a pick, and a Live Photo video has its own token', () => {

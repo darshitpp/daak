@@ -26,6 +26,8 @@ describe('cleanName', () => {
     // "invoice‮gpj.exe" reads as "invoiceexe.jpg" without the clean.
     expect(cleanName('invoice‮gpj.exe')).toBe('invoicegpj.exe');
     expect(cleanName('a‏b‎c؜d⁦e⁩f​g h\u0000i\u001Fj\u007Fk')).toBe('abcdefghijk');
+    // U+2029, the paragraph separator. The Android NotifyText removes the same set.
+    expect(cleanName('a\u2029b\u2028c\u061Cd')).toBe('abcd');
   });
 
   it('the tree row shows the cleaned and cut name', () => {

@@ -871,6 +871,9 @@ extension DaakShare {
   static let maxOpenProbes = 16
   /// A probe with no answer in this time counts as "not known".
   static let probeDeadline: TimeInterval = 10
+  /// The whole probe of one album stops after this time. A resource with no
+  /// answer by then counts as "not known".
+  static let probeTotalDeadline: TimeInterval = 30
 
   /// The smart albums of the list. Hidden and Recently Deleted are not in it.
   static let smartAlbums: [PHAssetCollectionSubtype] = [
@@ -1056,14 +1059,19 @@ extension DaakShare {
   /// For each resource: true when its bytes are on the device, false when
   /// PhotoKit needs the network (an iCloud-only item), nil when not known.
   /// At most maxOpenProbes requests are open at one time. This blocks the
-  /// caller, so it must run off the main thread.
+  /// caller, so it must run off the main thread. The whole probe stops after
+  /// probeTotalDeadline. A resource with no answer by then stays nil, and
+  /// albumRefs treats nil as local: nothing is skipped by mistake.
   static func probeLocal(_ resources: [PHAssetResource]) -> [Bool?] {
     var results = [Bool?](repeating: nil, count: resources.count)
     let lock = NSLock()
     let gate = DispatchSemaphore(value: maxOpenProbes)
     let group = DispatchGroup()
+    let end = DispatchTime.now() + probeTotalDeadline
     for (i, resource) in resources.enumerated() {
-      gate.wait()
+      // A free slot after the deadline does not start a probe.
+      if DispatchTime.now() >= end { break }
+      if gate.wait(timeout: end) == .timedOut { break }
       group.enter()
       probe(resource) { answer in
         lock.lock()
@@ -1073,8 +1081,13 @@ extension DaakShare {
         group.leave()
       }
     }
-    group.wait()
-    return results
+    // A probe that answers after this writes under the lock. The copy below
+    // is taken under the lock, so it does not see a half write.
+    _ = group.wait(timeout: end)
+    lock.lock()
+    let out = results
+    lock.unlock()
+    return out
   }
 
   /// The state of one probe. `lock` guards every field.

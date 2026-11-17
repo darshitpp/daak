@@ -540,3 +540,32 @@ describe('the native notify spec has the silent parameter', () => {
     expect(spec).toMatch(/post\(id: string, title: string, body: string, category: string, payloadJson: string, silent: boolean, thread: string\): Promise<void>/);
   });
 });
+
+describe('the rn-bgsched notification receivers (final review B2, B7)', () => {
+  const bg = '../../../../modules/rn-bgsched/android/src/main/java/dev/darshit/daak/bgsched/';
+  const code = (src: string) =>
+    src
+      .split('\n')
+      .filter((l) => !/^\s*(\/\/|\*|\/\*\*)/.test(l))
+      .join('\n');
+
+  // The message of a throwable can hold the content URI with the peer file
+  // name, or the absolute path. Logcat must get the class name only.
+  it('DaakOpenActivity logs no throwable and no message', () => {
+    const open = code(read(bg + 'DaakOpenActivity.kt'));
+    expect(open).toContain('Log.w(TAG, "open failed: ${t.javaClass.simpleName}")');
+    expect(open).not.toMatch(/Log\.\w\([^\n]*,\s*t\)/);
+    expect(open).not.toMatch(/t\.message|localizedMessage|stackTrace/);
+  });
+
+  // With no engine in this process, a Cancel tap must not consume the token.
+  // Else the progress line and the Cancel button go, and nothing is canceled.
+  it('a cancel with no engine keeps the token', () => {
+    const rx = code(read(bg + 'DaakCancelReceiver.kt'));
+    const body = rx.slice(rx.indexOf('override fun onReceive('));
+    const hook = body.indexOf('val cancel = DaakWake.cancel ?: return');
+    const take = body.indexOf('DaakSyncService.takeCancelToken(');
+    expect(hook).toBeGreaterThan(-1);
+    expect(take).toBeGreaterThan(hook);
+  });
+});

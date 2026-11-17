@@ -70,7 +70,9 @@ class DaakOpenActivity : Activity() {
     } catch (t: Throwable) {
       // No app can view the type, or the provider refused the path. The user
       // sees nothing open. A crash here would show an error dialog instead.
-      Log.w(TAG, "open failed", t)
+      // The class name only: the message can hold the content URI with the
+      // peer file name, or the absolute path.
+      Log.w(TAG, "open failed: ${t.javaClass.simpleName}")
     }
     finish()
   }

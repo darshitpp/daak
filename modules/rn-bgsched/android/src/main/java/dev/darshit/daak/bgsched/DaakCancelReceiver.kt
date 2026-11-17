@@ -11,7 +11,8 @@ import android.util.Log
  * It needs no JavaScript. It reads the opaque token, finds the transfer id in
  * DaakSyncService, and calls the engine cancel through DaakWake.cancel. The
  * Daak module sets that hook when its engine starts. With no live engine in
- * this process the hook is null and the tap does nothing.
+ * this process the hook is null and the tap does nothing: the token and the
+ * notification stay as they are, so a later tap can still cancel.
  *
  * exported="false" in the manifest: only the PendingIntent of this app reaches
  * it. The token protects against a stale or replayed intent: a token that this
@@ -27,8 +28,10 @@ class DaakCancelReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context, intent: Intent) {
     if (intent.action != ACTION) return
     val token = intent.getStringExtra(EXTRA_TOKEN) ?: return
-    val transferId = DaakSyncService.takeCancelToken(context, token) ?: return
+    // Read the hook first. Taking the token removes the progress line and the
+    // Cancel button, so with no engine the token must stay.
     val cancel = DaakWake.cancel ?: return
+    val transferId = DaakSyncService.takeCancelToken(context, token) ?: return
     // The engine cancel blocks on the engine runtime. goAsync keeps the
     // receiver alive while a worker thread makes the call.
     val pending = goAsync()

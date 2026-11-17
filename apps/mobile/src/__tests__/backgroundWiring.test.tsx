@@ -172,6 +172,51 @@ describe('startEngine: the foreground service and the one subscription', () => {
     await waitFor(() => expect(stopTransferForeground).toHaveBeenCalledTimes(1));
   });
 
+  // Final review A2: `Engine::cancel` sends no event. The app wraps
+  // `engine.cancel` once, so every in-app Stop clears the notification.
+  it('after an in-app stop the title and the notification are cleared', async () => {
+    await startEngine();
+    const appEngine = engine;
+    emit({ type: 'transfer.progress', transferId: 't1', bytesDone: 1, bytesTotal: 9 });
+    await waitFor(() => expect(startTransferForeground).toHaveBeenCalledWith('Sending'));
+    await appEngine.cancel('t1');
+    expect(stopTransferForeground).toHaveBeenCalledTimes(1);
+    // A late chunk of the canceled send does not start the service again.
+    const starts = jest.mocked(startTransferForeground).mock.calls.length;
+    emit({ type: 'transfer.progress', transferId: 't1', bytesDone: 2, bytesTotal: 9 });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(startTransferForeground).toHaveBeenCalledTimes(starts);
+  });
+
+  it("stopping one of two transfers keeps the other's title", async () => {
+    await startEngine();
+    const appEngine = engine;
+    emit({ type: 'transfer.progress', transferId: 'x', bytesDone: 1, bytesTotal: 9 });
+    emit({ type: 'transfer.progress', transferId: 'y', bytesDone: 1, bytesTotal: 9 });
+    await waitFor(() => expect(startTransferForeground).toHaveBeenCalledTimes(1));
+    await appEngine.cancel('x');
+    expect(stopTransferForeground).not.toHaveBeenCalled();
+    emit({ type: 'transfer.done', transferId: 'y' });
+    await waitFor(() => expect(stopTransferForeground).toHaveBeenCalledTimes(1));
+  });
+
+  it('a failed cancel keeps the notification', async () => {
+    const { forgetAfterCancel } = jest.requireActual('../bootstrap') as typeof import('../bootstrap');
+    const fresh = jest.requireActual('@daak/ui').fakeEngine() as DaakEngine;
+    fresh.cancel = jest.fn(async () => {
+      throw new Error('E_ENGINE');
+    });
+    const after = jest.fn();
+    forgetAfterCancel(fresh, after);
+    await expect(fresh.cancel('z')).rejects.toThrow('E_ENGINE');
+    expect(after).not.toHaveBeenCalled();
+    fresh.cancel = jest.fn(async () => {});
+    forgetAfterCancel(fresh, after);
+    await fresh.cancel('z');
+    expect(after).toHaveBeenCalledWith('z');
+  });
+
   // R22, restated now that a drain exists: startEngine itself must still NOT
   // drain. App.tsx owns that drain, because only App.tsx has a consumer for
   // the items -- consuming them here would delete the batch metadata with no

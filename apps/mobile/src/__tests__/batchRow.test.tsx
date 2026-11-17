@@ -25,4 +25,14 @@ describe('batchHost', () => {
     mockDriver.mockImplementation(() => { throw new Error('BOOM'); });
     expect(() => batchHost.status('aa')).toThrow('BOOM');
   });
+
+  // Final review A4: the screen reads the skipped count of an ended plan.
+  it('the host takeSkipped passes the driver count and gives 0 before the driver is ready', () => {
+    mockDriver.mockImplementation(() => { throw new Error('NOT_READY'); });
+    expect(batchHost.takeSkipped!('aa')).toBe(0);
+    const takeSkipped = jest.fn(() => 3);
+    mockDriver.mockImplementation(() => ({ takeSkipped }));
+    expect(batchHost.takeSkipped!('aa')).toBe(3);
+    expect(takeSkipped).toHaveBeenCalledWith('aa');
+  });
 });

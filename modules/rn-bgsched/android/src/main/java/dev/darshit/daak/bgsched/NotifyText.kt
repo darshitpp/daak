@@ -12,9 +12,12 @@ object NotifyText {
   /** One notification: the title line and the text line. */
   data class Lines(val title: String, val text: String)
 
-  // The bidi marks. U+202E can show "exe.jpg" as "gpj.exe".
+  // The bidi marks. U+202E can show "exe.jpg" as "gpj.exe". U+061C is the
+  // Arabic letter mark. U+2028 and U+2029 are the line and paragraph
+  // separators. The JS cleanName removes the same characters.
   private fun isBidi(cp: Int): Boolean =
-      cp in 0x202A..0x202E || cp in 0x2066..0x2069 || cp == 0x200E || cp == 0x200F
+      cp in 0x202A..0x202E || cp in 0x2066..0x2069 || cp == 0x200E || cp == 0x200F ||
+          cp == 0x061C || cp == 0x2028 || cp == 0x2029
 
   /**
    * Removes the bidi and control characters. Then cuts the name to MAX_NAME

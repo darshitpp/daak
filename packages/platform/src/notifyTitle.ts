@@ -33,10 +33,18 @@ export interface TransferTitleDeps {
  *
  * A transfer that ends without a terminal event stays in the set. That leaves a
  * stale notification, not a lost send: the outbox retries.
+ *
+ * `forget(id)` ends a transfer that the user stopped in the app.
+ * `Engine::cancel` sends no event, so the cancel wrapper in
+ * `apps/mobile/src/bootstrap.ts` calls it. A canceled row is never re-armed,
+ * so a late `transfer.progress` of a forgotten id is ignored.
  */
-export function createTransferTitle(deps: TransferTitleDeps): (e: DaakEvent) => void {
+export type TransferTracker = ((e: DaakEvent) => void) & { forget(transferId: string): void };
+
+export function createTransferTitle(deps: TransferTitleDeps): TransferTracker {
   // `null` holds a transfer whose direction lookup has not answered yet.
   const running = new Map<string, TransferDirection | null>();
+  const forgotten = new Set<string>();
   let shown: string | null = null;
   const show = () => {
     const dirs = [...running.values()];
@@ -45,7 +53,12 @@ export function createTransferTitle(deps: TransferTitleDeps): (e: DaakEvent) => 
     shown = next;
     deps.onTitle(next);
   };
-  return (e) => {
+  const forget = (transferId: string) => {
+    forgotten.add(transferId);
+    if (running.delete(transferId)) show();
+  };
+  const track = (e: DaakEvent) => {
+    if (e.type === 'transfer.progress' && forgotten.has(e.transferId)) return;
     if (e.type === 'transfer.progress' && !running.has(e.transferId)) {
       const id = e.transferId;
       running.set(id, null);
@@ -63,4 +76,5 @@ export function createTransferTitle(deps: TransferTitleDeps): (e: DaakEvent) => 
       show();
     }
   };
+  return Object.assign(track, { forget });
 }

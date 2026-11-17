@@ -6,8 +6,9 @@
 #   check-ipa-targets.sh <path to Daak.app> <off|on> [<entitlements plist>]
 #
 # The mode is the value of the build setting DAAK_EMBED_PAID_TARGETS.
-#   off: the app embeds no .appex. The app requests no App Group and no
-#        keychain access group. A free Apple ID can sign this app.
+#   off: the app embeds no .appex. The app requests no App Group, no
+#        keychain access group, no aps-environment, and no key in the
+#        com.apple.developer. namespace. A free Apple ID can sign this app.
 #   on:  the app embeds each paid-team extension in EXPECTED_APPEX.
 #
 # Entitlements sources. The script checks EVERY source that it has:
@@ -105,6 +106,16 @@ if [ "$MODE" = off ]; then
     xml="${SOURCE_XML[$i]}"
     if grep -q "<key>keychain-access-groups</key>" <<<"$xml"; then
       fail "the mode is off, but the $name requests keychain-access-groups."
+    fi
+    # A free Apple ID cannot sign push, or any capability of the
+    # com.apple.developer namespace. No simulator exception applies here.
+    if grep -q "<key>aps-environment</key>" <<<"$xml"; then
+      fail "the mode is off, but the $name requests aps-environment."
+    fi
+    dev_key="$(grep -o '<key>com\.apple\.developer\.[^<]*</key>' <<<"$xml" | head -n 1 || true)"
+    if [ -n "$dev_key" ]; then
+      dev_key="${dev_key#<key>}"
+      fail "the mode is off, but the $name requests ${dev_key%</key>}."
     fi
     if grep -q "<key>com.apple.security.application-groups</key>" <<<"$xml"; then
       if [ "$PLATFORM" = iPhoneSimulator ]; then

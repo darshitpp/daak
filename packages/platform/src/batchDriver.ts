@@ -81,6 +81,12 @@ export type BatchDriver = {
    */
   release(tokens: string[]): Promise<void>;
   status(peerId: string): PlanStatus | null;
+  /**
+   * The count of items that the ended plans of this peer left out
+   * (`skipFailed`). The call clears the count, so the user is told once.
+   * In memory only: a restart loses it. 0 when nothing was left out.
+   */
+  takeSkipped(peerId: string): number;
   resume(peers: string[]): Promise<void>;
   dispose(): void;
 };
@@ -203,6 +209,8 @@ const allTokens = (p: SavedPlan) => p.batches.flatMap((b) => b.tokens);
 export function createBatchDriver(deps: BatchDriverDeps): BatchDriver {
   const { engine, media } = deps;
   const entries = new Map<string, Entry>();
+  // The skipped count of the plans that ended, until the screen reads it.
+  const endedSkipped = new Map<string, number>();
   let poll: unknown = null;
   let disposed = false;
   // Before the first resume the saved plans are not read. A release then waits
@@ -419,8 +427,16 @@ export function createBatchDriver(deps: BatchDriverDeps): BatchDriver {
     }
     // The entry goes first, so the release does not count its own tokens.
     if (entries.get(p.peerId) === e) entries.delete(p.peerId);
+    // The status of the plan is gone now. Keep its skipped count for one read.
+    if ((e.skipped ?? 0) > 0) endedSkipped.set(p.peerId, (endedSkipped.get(p.peerId) ?? 0) + e.skipped!);
     await release(allTokens(p));
     changed(p.peerId);
+  }
+
+  function takeSkipped(peerId: string): number {
+    const n = endedSkipped.get(peerId) ?? 0;
+    endedSkipped.delete(peerId);
+    return n;
   }
 
   // The state of a transfer, null when the row is not found, or undefined when
@@ -754,5 +770,5 @@ export function createBatchDriver(deps: BatchDriverDeps): BatchDriver {
     poll = null;
   }
 
-  return { start, onEvent, retry, stop, release, status, resume, dispose };
+  return { start, onEvent, retry, stop, release, status, takeSkipped, resume, dispose };
 }

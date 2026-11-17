@@ -42,7 +42,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 @ReactModule(name = DaakShareModule.NAME)
-class DaakShareModule(private val ctx: ReactApplicationContext) : NativeDaakShareSpec(ctx), ActivityEventListener {
+class DaakShareModule(private val ctx: ReactApplicationContext) :
+    NativeDaakShareSpec(ctx), ActivityEventListener, LifecycleEventListener {
   companion object {
     const val NAME = "DaakShare"
     private const val PICK = 4711
@@ -57,6 +58,9 @@ class DaakShareModule(private val ctx: ReactApplicationContext) : NativeDaakShar
     private const val MATERIALIZE_MARGIN = 16L * 1024 * 1024
     // At most this count of thumbnail decodes run at one time, also after a deadline.
     private const val MAX_DECODES = 3
+    // An open album permission request older than this is stale. A new
+    // request replaces it (the activity can be recreated during the dialog).
+    private const val ALBUM_REQUEST_MAX_AGE_MS = 60_000L
   }
 
   private var pickPromise: Promise? = null
@@ -69,9 +73,41 @@ class DaakShareModule(private val ctx: ReactApplicationContext) : NativeDaakShar
   /** One item of the picked tree. `parts` is the path below the picked folder. */
   private class Entry(val uri: Uri, val id: String, val parts: List<String>, val isDir: Boolean, val size: Long)
 
-  init { ctx.addActivityEventListener(this) }
+  init {
+    ctx.addActivityEventListener(this)
+    ctx.addLifecycleEventListener(this)
+  }
 
   override fun getName() = NAME
+
+  override fun onHostResume() = Unit
+
+  override fun onHostPause() = Unit
+
+  /**
+   * The activity is gone. A rotation during the album permission dialog
+   * recreates it, and the answer of the dialog never comes. Resolve the open
+   * request with the current grants, so the caller does not wait forever.
+   */
+  override fun onHostDestroy() {
+    albumRequest.take()?.resolve(albumState())
+  }
+
+  override fun invalidate() {
+    ctx.removeLifecycleEventListener(this)
+    albumRequest.take()?.resolve(albumState())
+    super.invalidate()
+  }
+
+  /**
+   * The merged picker of files and folders is iOS only (Task 11). The RN
+   * codegen gives the optional method an empty Java body, and a call to it
+   * then never settles. So the module rejects at once. The message holds no
+   * path.
+   */
+  override fun pickFilesOrFolders(promise: Promise) {
+    promise.reject("E_UNSUPPORTED", "This picker is not available on Android.")
+  }
 
   override fun present(text: String?, urls: ReadableArray?, mime: String?, promise: Promise) {
     val activity = currentActivity ?: return promise.reject("E_NO_ACTIVITY", "no foreground activity")
@@ -387,15 +423,13 @@ class DaakShareModule(private val ctx: ReactApplicationContext) : NativeDaakShar
   // Albums (spec section 7). DaakAlbums holds the pure rules. Read access only.
   // No call here logs a name, an id, or a URI.
 
-  /** The promise of the open album permission request. Main thread only. */
-  private var albumPromise: Promise? = null
+  /** The promise of the open album permission request. */
+  private val albumRequest = PendingRequest<Promise>(ALBUM_REQUEST_MAX_AGE_MS)
 
   /** The answer of the album permission request. It reads the grants again. */
   private val albumListener = PermissionListener { requestCode, _, _ ->
     if (requestCode != PERM_ALBUMS) return@PermissionListener false
-    val promise = albumPromise
-    albumPromise = null
-    promise?.resolve(albumState())
+    albumRequest.take()?.resolve(albumState())
     true
   }
 
@@ -416,22 +450,24 @@ class DaakShareModule(private val ctx: ReactApplicationContext) : NativeDaakShar
   /**
    * Ask for read access through the current activity, then resolve the new
    * state. With full access, or with no activity, or with a request that is
-   * open, it resolves the current state and asks nothing.
+   * open, it resolves the current state and asks nothing. A request that is
+   * open for more than 60 s is stale: this request replaces it, and the old
+   * promise resolves the current state.
    */
   override fun requestAlbumAccess(promise: Promise) {
     UiThreadUtil.runOnUiThread {
       val now = albumState()
       val activity = currentActivity
-      if (now == "full" || activity !is PermissionAwareActivity || albumPromise != null) {
+      val t = android.os.SystemClock.elapsedRealtime()
+      if (now == "full" || activity !is PermissionAwareActivity || albumRequest.isOpen(t)) {
         promise.resolve(now)
         return@runOnUiThread
       }
-      albumPromise = promise
+      albumRequest.open(promise, t)?.resolve(now)
       try {
         activity.requestPermissions(DaakAlbums.requested(Build.VERSION.SDK_INT), PERM_ALBUMS, albumListener)
       } catch (_: Throwable) {
-        albumPromise = null
-        promise.resolve(now)
+        albumRequest.take()?.resolve(now)
       }
     }
   }

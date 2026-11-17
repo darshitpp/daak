@@ -205,6 +205,82 @@ describe('AlbumPicker', () => {
   });
 });
 
+describe('AlbumPicker: the staging cancel (final review A3)', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  const captureAppState = () => {
+    const handlers: Array<(s: string) => void> = [];
+    const add = jest.spyOn(AppState, 'addEventListener').mockImplementation(((_t: string, h: (s: string) => void) => {
+      handlers.push(h);
+      return { remove: jest.fn() };
+    }) as never);
+    return { add, fire: (s: string) => handlers.forEach((h) => h(s)) };
+  };
+
+  it('a parent re-render does not re-read access or re-subscribe', async () => {
+    const { add } = captureAppState();
+    const { host } = makeHost();
+    const base = {
+      host,
+      onClose: jest.fn(),
+      onPickIndividual: jest.fn(),
+      onSend: jest.fn(async (_refs: MediaRef[]) => {}),
+    };
+    // The parent passes a new inline function on each render, as ThreadScreen does.
+    const { rerender } = render(<AlbumPicker {...base} onCancelStaging={() => {}} />);
+    await screen.findByTestId('album-card-a0');
+    const reads = host.access.mock.calls.length;
+    const subs = add.mock.calls.length;
+    rerender(<AlbumPicker {...base} onCancelStaging={() => {}} />);
+    rerender(<AlbumPicker {...base} onCancelStaging={() => {}} />);
+    await act(async () => {});
+    expect(host.access).toHaveBeenCalledTimes(reads);
+    expect(add).toHaveBeenCalledTimes(subs);
+  });
+
+  it('a revoke during the refs read does not stop another batch', async () => {
+    const { fire } = captureAppState();
+    const { host, setState } = makeHost();
+    let giveRefs!: (r: MediaRef[]) => void;
+    const onSend = jest.fn(async (_refs: MediaRef[]) => {});
+    const props = mountPicker(host, { onSend });
+    fireEvent.press(await screen.findByTestId('album-card-a1'));
+    await screen.findByText(/^Send album "Album 1"/);
+    // The send reads the refs again. That read waits.
+    host.refs.mockImplementationOnce(() => new Promise<MediaRef[]>((r) => { giveRefs = r; }));
+    fireEvent.press(screen.getByTestId('album-send'));
+    await waitFor(() => expect(host.refs).toHaveBeenCalledWith('a1', { skipICloud: false }));
+    // Access is lost before the album plan starts.
+    setState('denied');
+    await act(async () => { fire('active'); });
+    await screen.findByText('Daak needs access to your photos');
+    // No album plan runs. A stop now stops the other batch of this peer.
+    expect(props.onCancelStaging).not.toHaveBeenCalled();
+    await act(async () => { giveRefs([{ token: 't1', name: 'a.jpg', size: MIB }]); });
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
+  it('a rejected access read keeps the last state and does not cancel staging', async () => {
+    const { fire } = captureAppState();
+    const { host } = makeHost();
+    let finish!: () => void;
+    const onSend = jest.fn(() => new Promise<void>((r) => { finish = r; }));
+    const props = mountPicker(host, { onSend });
+    fireEvent.press(await screen.findByTestId('album-card-a1'));
+    await screen.findByText(/^Send album "Album 1"/);
+    fireEvent.press(screen.getByTestId('album-send'));
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    // The read of the access fails. It is not an answer.
+    host.access.mockRejectedValueOnce(new Error('E_BUSY'));
+    await act(async () => { fire('active'); });
+    expect(screen.queryByText('Daak needs access to your photos')).toBeNull();
+    expect(screen.getByTestId('album-card-a1')).toBeTruthy();
+    expect(props.onCancelStaging).not.toHaveBeenCalled();
+    await act(async () => { finish(); });
+    expect(props.onClose).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('the Add sheet', () => {
   const peer: DeviceInfo = {
     deviceId: 'aa'.repeat(16), name: 'Pixel 9', addr: '', online: true, presence: 'online', paired: true,

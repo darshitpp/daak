@@ -3606,6 +3606,11 @@ async fn send_on_session<T: crate::net::FrameTransport + Send>(
     // settles the row: the drain writes paused or failed, `Engine::send_secure`
     // writes failed, and a start resets a killed send to queued.
     let _ = db.set_transfer_state_from(&transfer_id, &["queued", "paused"], "active");
+    // The row has the session now, so its delivery clock starts here (spec
+    // section 15). The wait for the session lock above does not use the 30
+    // minutes. A paused row keeps its old clock. A direct send has no outbox
+    // row, and then the UPDATE matches nothing.
+    let _ = db.start_outbox_clock(&transfer_id, crate::manifest::now_ms() as i64 / 1000);
     // An earlier attempt counted the bytes it wrote into the socket. The
     // receiver holds whole chunks only, so a resume can start lower. The
     // reported value never goes below the stored value. The cap keeps it at
@@ -3670,7 +3675,10 @@ struct DrainCtx<T = TcpConn> {
 pub(crate) const SEND_CONNECT_DEADLINE: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// A send fails for good this many seconds after its first dial (spec section
-/// 2). The outbox column `first_dial_at` holds the first dial.
+/// 2). The outbox column `first_dial_at` holds the first dial: the time the
+/// row first got the session of its peer, or the time of its first attempt
+/// that failed before it got a session. A row that waits for the session of
+/// its peer does not use the time (spec section 15).
 pub(crate) const DELIVERY_LIMIT_SECS: i64 = 1_800;
 
 /// The error text of a send that reached the delivery limit.
@@ -3877,14 +3885,17 @@ async fn drain_outbox_row<T: crate::net::FrameTransport + Send + 'static>(
         // peer (or a permanently bad file) retries forever and never leaves
         // 'failed'. Only write when this drain still OWNS the row; see the
         // None arm on settle_failed_attempt.
-        // The clock counts from the first dial (spec section 15).
+        // The clock counts from the first session (spec section 15). Read it
+        // from the database, not from the in-memory row: a user Retry after
+        // the due query cleared it. An attempt that failed before it got the
+        // session (a refused dial) starts the clock here.
         let now = crate::manifest::now_ms() as i64 / 1000;
+        let first_dial_at = db.start_outbox_clock(&row.id, now).unwrap_or(None);
         // A retry runs every 2 s. A `paused` trace line is rate-limited like
         // the log. The give-up line is always written.
-        let log = retry_log_due(row.attempts) || delivery_expired(now, row.first_dial_at);
+        let log = retry_log_due(row.attempts) || delivery_expired(now, first_dial_at);
         let obs = log.then_some(ctx.observability.as_ref());
-        if let Ok(Some(state)) =
-            settle_failed_attempt(db, &row.id, now, jitter, row.first_dial_at, obs)
+        if let Ok(Some(state)) = settle_failed_attempt(db, &row.id, now, jitter, first_dial_at, obs)
         {
             // 3.3: a cancel or a revoke that lands during this drain already
             // wrote 'canceled'. Do not relabel it 'failed' or 'paused'.
@@ -4127,7 +4138,12 @@ async fn drain_outbox_row<T: crate::net::FrameTransport + Send + 'static>(
             // short peer id and the error kind, not an address or a file name.
             // The last attempt always logs.
             let now = crate::manifest::now_ms() as i64 / 1000;
-            if retry_log_due(row.attempts) || delivery_expired(now, row.first_dial_at) {
+            let first_dial_at = db
+                .get_outbox(&row.id)
+                .ok()
+                .flatten()
+                .and_then(|r| r.first_dial_at);
+            if retry_log_due(row.attempts) || delivery_expired(now, first_dial_at) {
                 tracing::warn!(
                     "outbox drain: send to {} failed (attempt {}): {}",
                     short_id(&row.peer_device_id),
@@ -5973,9 +5989,13 @@ mod tests {
                 ) as crate::session::BoxConnect<crate::net::secure::MemConn>,
             )));
         assert!(db.mark_outbox_sending(&id).unwrap());
-        let mut row = db.get_outbox(&id).unwrap().unwrap();
-        // The first dial was 30 minutes ago.
-        row.first_dial_at = Some(crate::manifest::now_ms() as i64 / 1000 - DELIVERY_LIMIT_SECS);
+        // The first dial was 30 minutes ago. The drain reads the stored clock.
+        set_first_dial(
+            &db,
+            &id,
+            Some(crate::manifest::now_ms() as i64 / 1000 - DELIVERY_LIMIT_SECS),
+        );
+        let row = db.get_outbox(&id).unwrap().unwrap();
         let (tx, mut rx) = broadcast::channel(64);
         drain_outbox_row(
             DrainCtx {
@@ -6029,8 +6049,138 @@ mod tests {
         obs.snapshot()
     }
 
+    /// Write the stored delivery clock of a row. The drain reads this value,
+    /// not the copy in its in-memory row.
+    fn set_first_dial(db: &Db, id: &[u8; 16], at: Option<i64>) {
+        db.conn()
+            .execute(
+                "UPDATE outbox SET first_dial_at = ?2 WHERE id = ?1",
+                rusqlite::params![&id[..], at],
+            )
+            .unwrap();
+    }
+
+    /// The context of one drain. The trace buffer is new.
+    fn drain_ctx(
+        db: &Arc<Db>,
+        staging: &Arc<Staging>,
+        sessions: SharedSessions<crate::net::secure::MemConn>,
+    ) -> DrainCtx<crate::net::secure::MemConn> {
+        DrainCtx {
+            db: db.clone(),
+            staging: staging.clone(),
+            tx: broadcast::channel(64).0,
+            sessions,
+            wake: mpsc::channel(1).0.downgrade(),
+            observability: Arc::new(Observability::default()),
+            peer_versions: Arc::default(),
+        }
+    }
+
+    /// Final review A1. A claimed row whose drain waits for the session of
+    /// its peer. The peer session is held by an earlier transfer. Returns
+    /// the held session lock and the drain task. The drain is blocked on the
+    /// session lock when this returns.
+    async fn drain_behind_a_held_session(
+        db: &Arc<Db>,
+        staging: &Arc<Staging>,
+        id: [u8; 16],
+    ) -> (
+        tokio::sync::OwnedMutexGuard<crate::session::Session<crate::net::secure::MemConn>>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let (sessions, _received) = capturing_peer_registry();
+        let handle = SessionRegistry::get_or_connect(&sessions, [9u8; 16])
+            .await
+            .unwrap();
+        let held = handle.clone().lock_owned().await;
+        assert!(db.mark_outbox_sending(&id).unwrap());
+        let row = db.get_outbox(&id).unwrap().unwrap();
+        let drain = tokio::spawn(drain_outbox_row(drain_ctx(db, staging, sessions), row));
+        for _ in 0..200 {
+            tokio::task::yield_now().await;
+        }
+        assert!(!drain.is_finished(), "the drain waits for the session");
+        (held, drain)
+    }
+
+    // Final review A1, spec section 15: a batch row that waits for the
+    // session of its peer does not use the 30 minute limit.
+    #[tokio::test]
+    async fn a_row_waiting_for_the_session_does_not_start_its_clock() {
+        let db = Arc::new(Db::open_in_memory().unwrap());
+        db.migrate().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let staging = Arc::new(Staging::new(root.path().to_path_buf()));
+        let id = enqueued_file(&db, &staging);
+        let (held, drain) = drain_behind_a_held_session(&db, &staging, id).await;
+        assert_eq!(
+            db.get_outbox(&id).unwrap().unwrap().first_dial_at,
+            None,
+            "a row that waits for the session has no clock"
+        );
+        drop(held);
+        drain.await.unwrap();
+        assert_eq!(db.get_outbox(&id).unwrap().unwrap().state, "done");
+    }
+
+    // Final review A1: the clock starts when the row gets the session, not
+    // at the claim. The test waits for the next wall-clock second, so a
+    // clock from the claim is lower than the release time.
+    #[tokio::test]
+    async fn the_clock_starts_when_the_row_gets_the_session() {
+        let db = Arc::new(Db::open_in_memory().unwrap());
+        db.migrate().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let staging = Arc::new(Staging::new(root.path().to_path_buf()));
+        let id = enqueued_file(&db, &staging);
+        let claimed = crate::manifest::now_ms() as i64 / 1000;
+        let (held, drain) = drain_behind_a_held_session(&db, &staging, id).await;
+        while crate::manifest::now_ms() as i64 / 1000 <= claimed {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        let released = crate::manifest::now_ms() as i64 / 1000;
+        drop(held);
+        drain.await.unwrap();
+        let row = db.get_outbox(&id).unwrap().unwrap();
+        assert_eq!(row.state, "done");
+        assert!(
+            row.first_dial_at.is_some_and(|t| t >= released),
+            "the clock {:?} starts at the session, not at the claim {claimed}",
+            row.first_dial_at
+        );
+    }
+
+    // Final review A1 and the Task 4b minor 1. A user Retry clears the
+    // stored clock after the due query read the row. The drain must not use
+    // the old clock of its in-memory copy.
+    #[tokio::test]
+    async fn a_user_retry_between_claim_and_session_start_does_not_leave_a_stale_clock() {
+        let db = Arc::new(Db::open_in_memory().unwrap());
+        db.migrate().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let staging = Arc::new(Staging::new(root.path().to_path_buf()));
+        let id = enqueued_file(&db, &staging);
+        let now = crate::manifest::now_ms() as i64 / 1000;
+        // The row gave up 30 minutes after its first dial.
+        set_first_dial(&db, &id, Some(now - DELIVERY_LIMIT_SECS));
+        assert!(db.mark_outbox_sending(&id).unwrap());
+        assert!(db.mark_outbox_terminal_failed(&id, "test").unwrap());
+        // The due query reads the row. Then the user taps Retry.
+        let stale = db.get_outbox(&id).unwrap().unwrap();
+        assert!(stale.first_dial_at.is_some());
+        assert!(db.retry_outbox_now(&id).unwrap());
+        assert!(db.mark_outbox_sending(&id).unwrap());
+        drain_refused(&db, &staging, stale).await;
+        let row = db.get_outbox(&id).unwrap().unwrap();
+        assert_eq!(row.state, "pending", "the retried row does not give up");
+        assert!(row.first_dial_at.is_some_and(|t| t >= now), "a new clock");
+        assert_eq!(db.get_transfer(&id).unwrap().unwrap().state, "paused");
+    }
+
     // Spec section 15: a row that waits in the queue does not use the limit.
-    // The clock starts at the first claim, not at `created_at`.
+    // The clock starts when the row first gets the session. A dial that
+    // fails before any session starts the clock at its failure.
     #[tokio::test]
     async fn a_queued_row_does_not_use_the_limit() {
         let db = Arc::new(Db::open_in_memory().unwrap());
@@ -6050,9 +6200,14 @@ mod tests {
         assert_eq!(row.first_dial_at, None, "a queued row has no clock");
         assert!(db.mark_outbox_sending(&id).unwrap());
         let row = db.get_outbox(&id).unwrap().unwrap();
-        assert!(row.first_dial_at.is_some_and(|t| t >= now));
+        assert_eq!(
+            row.first_dial_at, None,
+            "the claim does not start the clock"
+        );
         drain_refused(&db, &staging, row).await;
-        assert_eq!(db.get_outbox(&id).unwrap().unwrap().state, "pending");
+        let row = db.get_outbox(&id).unwrap().unwrap();
+        assert!(row.first_dial_at.is_some_and(|t| t >= now));
+        assert_eq!(row.state, "pending");
         assert_eq!(db.get_transfer(&id).unwrap().unwrap().state, "paused");
     }
 
@@ -6074,17 +6229,17 @@ mod tests {
 
         let id = enqueued_file(&db, &staging);
         assert!(db.mark_outbox_sending(&id).unwrap());
+        set_first_dial(&db, &id, Some(now - 60));
         let mut row = db.get_outbox(&id).unwrap().unwrap();
         row.attempts = 7;
-        row.first_dial_at = Some(now - 60);
         let lines = drain_refused(&db, &staging, row).await;
         assert_eq!(db.get_outbox(&id).unwrap().unwrap().state, "pending");
         assert!(!settled(&lines, "paused"), "a paused line is rate-limited");
 
         assert!(db.mark_outbox_sending(&id).unwrap());
+        set_first_dial(&db, &id, Some(now - DELIVERY_LIMIT_SECS));
         let mut row = db.get_outbox(&id).unwrap().unwrap();
         row.attempts = 7;
-        row.first_dial_at = Some(now - DELIVERY_LIMIT_SECS);
         let lines = drain_refused(&db, &staging, row).await;
         assert_eq!(db.get_outbox(&id).unwrap().unwrap().state, "failed");
         assert!(settled(&lines, "failed"), "the give-up line: {lines:?}");

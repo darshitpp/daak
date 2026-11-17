@@ -98,7 +98,7 @@ export function mockPlatformHost(overrides: Record<string, unknown> = {}) {
       (i: { version: string; build: string }) => `Version ${i.version} (build ${i.build})`,
     ),
     // The batch driver of bootstrap. A test about a large send replaces it.
-    createBatchDriver: jest.fn(() => ({ start: jest.fn(), onEvent: jest.fn(), retry: jest.fn(), stop: jest.fn(), status: jest.fn(() => null), resume: jest.fn(async () => {}), dispose: jest.fn() })),
+    createBatchDriver: jest.fn(() => ({ start: jest.fn(), onEvent: jest.fn(), retry: jest.fn(), stop: jest.fn(), status: jest.fn(() => null), takeSkipped: jest.fn(() => 0), resume: jest.fn(async () => {}), dispose: jest.fn() })),
     ...overrides,
   };
 }

@@ -1,4 +1,5 @@
 import type { DaakEvent } from '@daak/core';
+import type { TransferTracker } from './notifyTitle';
 
 /** The names that the transfer notification shows. A peer supplies both. */
 export interface TransferNames {
@@ -26,16 +27,25 @@ export interface TransferProgressDeps {
  * While the lookup runs, the newest progress waits. It goes out when the
  * answer comes. `transfer.done` and `transfer.failed` forget the transfer.
  * The native side cleans the names (bidi marks, control characters, length).
+ * `forget(id)` drops a transfer that the user stopped in the app. A late
+ * progress event of a forgotten id is ignored (see `createTransferTitle`).
  */
-export function createTransferProgress(deps: TransferProgressDeps): (e: DaakEvent) => void {
+export function createTransferProgress(deps: TransferProgressDeps): TransferTracker {
   // `null` holds a transfer whose lookup has not answered yet.
   const names = new Map<string, TransferNames | null>();
   const waiting = new Map<string, { done: number; total: number }>();
+  const forgotten = new Set<string>();
   const send = (id: string, n: TransferNames, done: number, total: number) =>
     deps.onProgress(id, n.deviceName, n.fileName, done, total);
-  return (e) => {
+  const forget = (transferId: string) => {
+    forgotten.add(transferId);
+    names.delete(transferId);
+    waiting.delete(transferId);
+  };
+  const track = (e: DaakEvent) => {
     if (e.type === 'transfer.progress') {
       const id = e.transferId;
+      if (forgotten.has(id)) return;
       const known = names.get(id);
       if (known) {
         send(id, known, e.bytesDone, e.bytesTotal);
@@ -62,4 +72,5 @@ export function createTransferProgress(deps: TransferProgressDeps): (e: DaakEven
       waiting.delete(e.transferId);
     }
   };
+  return Object.assign(track, { forget });
 }

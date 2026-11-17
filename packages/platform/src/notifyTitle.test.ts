@@ -98,4 +98,49 @@ describe('createTransferTitle', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(onTitle.mock.calls).toEqual([['Sending']]);
   });
+
+  // Final review A2: `Engine::cancel` sends no event. The in-app Stop calls
+  // `forget`, so the title does not keep a stopped transfer.
+  it('after an in-app stop the title and the notification are cleared', async () => {
+    const { onEvent, onTitle } = setup({ s: 'out' });
+    onEvent(progress('s'));
+    await vi.advanceTimersByTimeAsync(10);
+    expect(onTitle.mock.calls).toEqual([['Sending']]);
+    onEvent.forget('s');
+    expect(onTitle.mock.calls).toEqual([['Sending'], [null]]);
+    // The canceled send can still report one chunk. It does not come back.
+    onEvent(progress('s'));
+    await vi.advanceTimersByTimeAsync(10);
+    expect(onTitle.mock.calls).toEqual([['Sending'], [null]]);
+  });
+
+  it('forgetting an unknown id is a no-op', async () => {
+    const { onEvent, onTitle } = setup({ s: 'out' });
+    onEvent.forget('nobody');
+    expect(onTitle).not.toHaveBeenCalled();
+    onEvent(progress('s'));
+    await vi.advanceTimersByTimeAsync(10);
+    onEvent.forget('nobody');
+    expect(onTitle.mock.calls).toEqual([['Sending']]);
+  });
+
+  it("stopping one of two transfers keeps the other's title", async () => {
+    const { onEvent, onTitle } = setup({ s: 'out', r: 'in' });
+    onEvent(progress('s'));
+    onEvent(progress('r'));
+    await vi.advanceTimersByTimeAsync(10);
+    expect(onTitle).toHaveBeenLastCalledWith('Sending and receiving');
+    onEvent.forget('s');
+    expect(onTitle).toHaveBeenLastCalledWith('Receiving');
+    onEvent({ type: 'transfer.done', transferId: 'r' });
+    expect(onTitle).toHaveBeenLastCalledWith(null);
+  });
+
+  it('a stop before the direction answer does not start the title', async () => {
+    const { onEvent, onTitle } = setup({ s: 'out' });
+    onEvent(progress('s'));
+    onEvent.forget('s');
+    await vi.advanceTimersByTimeAsync(10);
+    expect(onTitle).not.toHaveBeenCalled();
+  });
 });

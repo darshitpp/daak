@@ -56,15 +56,15 @@ export function albumsAvailable(): boolean {
 const STATES: readonly string[] = ['full', 'limited', 'denied'];
 const asState = (v: unknown): 'full' | 'limited' | 'denied' => (typeof v === 'string' && STATES.includes(v) ? (v as 'full') : 'denied');
 
-/** The access to the library. `unavailable` when the native module has no album methods. */
+/**
+ * The access to the library. `unavailable` when the native module has no album
+ * methods. A failed native read rejects: it is not an answer, so the caller
+ * keeps the last state it knows (final review A3).
+ */
 export async function albumAccess(): Promise<AlbumAccess> {
   const s = source();
   if (!albumsAvailable()) return 'unavailable';
-  try {
-    return asState(await s!.albumAccess!());
-  } catch {
-    return 'denied';
-  }
+  return asState(await s!.albumAccess!());
 }
 
 /** Ask the user for access. `denied` when the native module has no album methods. */

@@ -16,6 +16,8 @@ const plist = (body: string) =>
 const GROUP =
   '<key>com.apple.security.application-groups</key><array><string>group.dev.darshit.daak</string></array>';
 const KEYCHAIN = '<key>keychain-access-groups</key><array><string>X.dev.darshit.daak</string></array>';
+const APS = '<key>aps-environment</key><string>development</string>';
+const DEV_KEY = '<key>com.apple.developer.usernotifications.time-sensitive</key><true/>';
 
 describeOnMac('check-ipa-targets.sh', () => {
   let dir: string;
@@ -192,6 +194,43 @@ describeOnMac('check-ipa-targets.sh', () => {
 
   it('a third argument that does not exist fails', () => {
     expect(run(app({}), 'off', join(dir, 'missing.plist')).code).toBe(1);
+  });
+
+  // Final review B8. A free Apple ID cannot sign push or any other
+  // capability of the com.apple.developer namespace. Mode off refuses them in
+  // every entitlements source. The message names the source.
+  it('off mode fails on aps-environment', () => {
+    const argFile = file('e13.plist', plist(APS));
+    const r = run(app({}), 'off', argFile);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain(`the mode is off, but the ${argFile} requests aps-environment.`);
+  });
+
+  it('off mode fails on a com.apple.developer key', () => {
+    const argFile = file('e14.plist', plist(DEV_KEY));
+    const r = run(app({}), 'off', argFile);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain(
+      `the mode is off, but the ${argFile} requests com.apple.developer.usernotifications.time-sensitive.`,
+    );
+  });
+
+  it('off mode fails on aps-environment in the code signature, also for a simulator app', () => {
+    const r = run(app({ platform: 'iPhoneSimulator', sign: true, signedEntitlements: GROUP + APS }), 'off');
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('the mode is off, but the code signature requests aps-environment.');
+  });
+
+  it('off mode fails on a com.apple.developer key in the code signature', () => {
+    const r = run(app({ sign: true, signedEntitlements: DEV_KEY }), 'off', file('e15.plist', plist('')));
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('code signature requests com.apple.developer.usernotifications.time-sensitive.');
+  });
+
+  it('a key that only starts like the namespace passes', () => {
+    // `com.apple.developerX` is not in the com.apple.developer. namespace.
+    const r = run(app({}), 'off', file('e16.plist', plist('<key>com.apple.developerX</key><true/>')));
+    expect(r.code).toBe(0);
   });
 
   // The simulator exception: the simulator keychain needs the App Group.

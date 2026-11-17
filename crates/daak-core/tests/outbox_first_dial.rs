@@ -153,8 +153,9 @@ fn an_older_app_reads_a_database_with_the_extra_column() {
 }
 
 // The app was closed for longer than the limit while a row waited `paused`.
-// The first drain after the launch claims the row, keeps its old clock, and
-// fails the row with the limit text.
+// The first drain after the launch claims the row. The drain reads the
+// stored clock from the database, keeps it, and fails the row with the limit
+// text.
 #[tokio::test]
 async fn paused_row_past_the_limit_fails_on_the_first_drain_after_launch() {
     const PEER: [u8; 16] = [5u8; 16];
@@ -228,7 +229,7 @@ async fn paused_row_past_the_limit_fails_on_the_first_drain_after_launch() {
     assert_eq!(
         row.first_dial_at,
         Some(first),
-        "the claim kept the old clock"
+        "the drain used the stored clock and kept it"
     );
     assert_eq!(db.get_transfer(&id).unwrap().unwrap().state, "failed");
     engine.shutdown().await.unwrap();

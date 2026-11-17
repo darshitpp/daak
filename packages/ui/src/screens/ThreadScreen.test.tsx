@@ -2531,7 +2531,7 @@ describe('ThreadScreen batch row', () => {
   const plan = (p: Partial<BatchRowStatus> = {}): BatchRowStatus => ({
     share: 'cc'.repeat(16), batch: 2, of: 5, paused: false, remaining: 30, bytesDone: 50, bytesTotal: 200, ...p,
   });
-  function mountBatch(initial: BatchRowStatus | null, extra: { retry?: () => Promise<void> | void; stop?: () => Promise<void> | void } = {}) {
+  function mountBatch(initial: BatchRowStatus | null, extra: { retry?: () => Promise<void> | void; stop?: () => Promise<void> | void; takeSkipped?: (id: string) => number } = {}) {
     let current = initial;
     const subs = new Set<(peerId: string) => void>();
     const unsub = jest.fn();
@@ -2540,6 +2540,7 @@ describe('ThreadScreen batch row', () => {
       retry: jest.fn(extra.retry ?? (async () => {})),
       stop: jest.fn(extra.stop ?? (async () => {})),
       subscribe: jest.fn((cb: (peerId: string) => void) => { subs.add(cb); return () => { subs.delete(cb); unsub(); }; }),
+      ...(extra.takeSkipped ? { takeSkipped: jest.fn(extra.takeSkipped) } : {}),
     };
     const engine = fakeEngine([peer]);
     const utils = mount(engine, { batch });
@@ -2675,6 +2676,36 @@ describe('ThreadScreen batch row', () => {
     unmount();
     expect(unsub).toHaveBeenCalledTimes(1);
     expect(subs.size).toBe(0);
+  });
+
+  // Final review A4: the skipped count of an album plan is in memory only.
+  // When the plan ends, the screen tells the user once.
+  it('a finished album plan with skipped items shows one final notice', async () => {
+    let skipped = 0;
+    const { batch, set } = mountBatch(plan({ skipped: 2 }), {
+      takeSkipped: () => { const n = skipped; skipped = 0; return n; },
+    });
+    const takeSkipped = (batch as { takeSkipped?: jest.Mock }).takeSkipped!;
+    await screen.findByTestId('batch-row');
+    // The plan ends with 2 items left out.
+    skipped = 2;
+    set(null);
+    expect(await screen.findByText('2 items could not be read and were not sent.')).toBeTruthy();
+    // A later change of the plan does not tell the user again.
+    set(null);
+    expect(screen.getAllByText('2 items could not be read and were not sent.')).toHaveLength(1);
+    expect(takeSkipped).toHaveBeenCalledWith(peer.deviceId);
+  });
+
+  it('a skipped count of an ended plan shows when the thread opens', async () => {
+    const engine = fakeEngine([peer]);
+    mount(engine, {
+      batch: {
+        status: () => null, retry: jest.fn(), stop: jest.fn(), subscribe: () => () => {},
+        takeSkipped: jest.fn(() => 1),
+      },
+    });
+    expect(await screen.findByText('1 item could not be read and was not sent.')).toBeTruthy();
   });
 
   it('the row disappears when the status becomes null', async () => {

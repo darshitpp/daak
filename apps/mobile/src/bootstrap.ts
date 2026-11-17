@@ -38,7 +38,28 @@ import { isLibraryPath } from '@daak/ui';
 import { onReceived } from './shareNotifier';
 import { libraryOf, photosHost } from './photosHost';
 
+// Final review A2: `Engine::cancel` sends no event, so the transfer
+// notification does not learn about an in-app Stop. Every UI cancel goes
+// through this one engine object. So the wrapper below forgets the transfer
+// after the cancel resolves. A failed cancel keeps the notification.
+// startEngine sets the hook.
+let forgetCanceledTransfer: (transferId: string) => void = () => {};
+
+/**
+ * Wrap `target.cancel` in place. After a cancel resolves, `after(id)` runs. A
+ * rejected cancel does not run it. The object stays the same object, so every
+ * caller and every test that holds it sees the wrapper.
+ */
+export function forgetAfterCancel(target: DaakEngine, after: (transferId: string) => void): void {
+  const cancel = target.cancel.bind(target);
+  target.cancel = async (transferId) => {
+    await cancel(transferId);
+    after(transferId);
+  };
+}
+
 export const engine: DaakEngine = createEngine();
+forgetAfterCancel(engine, (id) => forgetCanceledTransfer(id));
 
 // R91/R42: host-side SAS fan-out. PairingFlow (apps/mobile/src/PairingFlow.tsx)
 // subscribes while the Pair tab is open; the ONE engine.on inside startEngine
@@ -372,6 +393,11 @@ export async function startEngine(): Promise<void> {
     describe: async (id) => transferNames(engine, id, await activeRow(id)),
     onProgress: updateTransferForeground,
   });
+  forgetCanceledTransfer = (id) => {
+    transferTitle.forget(id);
+    transferProgress.forget(id);
+    activeRows.delete(id);
+  };
   driver ??= createBatchDriver({
     engine,
     // `release` gives back the Android read grants of the sources when a plan

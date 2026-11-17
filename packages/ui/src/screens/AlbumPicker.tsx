@@ -59,7 +59,11 @@ export function AlbumPicker({ host, onClose, onPickIndividual, onSend, onCancelS
   onPickIndividual: () => void;
   /** Starts the send of the refs. The picker closes when it resolves. */
   onSend: (refs: MediaRef[]) => Promise<void>;
-  /** Stops a send that `onSend` started and that has not resolved. */
+  /**
+   * Stops a send that `onSend` started and that has not resolved. The picker
+   * calls it only after it called `onSend`. It reads the newest value, so an
+   * inline function is safe.
+   */
   onCancelStaging?: () => void;
 }) {
   const [access, setAccess] = useState<AlbumAccess | null>(null);
@@ -79,14 +83,24 @@ export function AlbumPicker({ host, onClose, onPickIndividual, onSend, onCancelS
   const stagingRef = useRef(false);
   const accessRef = useRef<AlbumAccess | null>(null);
   const selId = useRef<string | null>(null);
+  // True after `onSend` started the album plan of the current staging. Before
+  // that, no album plan runs, and a stop of the peer stops another plan.
+  const startedRef = useRef(false);
+  // The newest cancel of the parent. A ref, so a parent that passes a new
+  // function on each render does not re-run the access effect below.
+  const cancelRef = useRef(onCancelStaging);
+  cancelRef.current = onCancelStaging;
 
   const endStaging = useCallback(() => {
     if (!stagingRef.current) return;
     stagingRef.current = false;
     stageSeq.current += 1;
     setStaging(false);
-    onCancelStaging?.();
-  }, [onCancelStaging]);
+    if (startedRef.current) {
+      startedRef.current = false;
+      cancelRef.current?.();
+    }
+  }, []);
 
   const apply = useCallback((a: AlbumAccess) => {
     const before = accessRef.current;
@@ -107,11 +121,17 @@ export function AlbumPicker({ host, onClose, onPickIndividual, onSend, onCancelS
   }, [host, endStaging]);
 
   // True when access allows an action. A loss of access shows the denied state.
+  // A failed read is not an answer: the picker keeps the last state, and a
+  // staging goes on. Only the first read, with no state known, shows the
+  // denied state, so the screen does not stay on "Reading your albums".
   const check = useCallback(async (): Promise<boolean> => {
     let a: AlbumAccess;
     try {
       a = await host.access();
     } catch {
+      if (!alive.current) return false;
+      const last = accessRef.current;
+      if (last !== null) return last === 'full' || last === 'limited';
       a = 'denied';
     }
     if (!alive.current) return false;
@@ -159,6 +179,7 @@ export function AlbumPicker({ host, onClose, onPickIndividual, onSend, onCancelS
     if (!(await check())) return;
     const mine = ++stageSeq.current;
     stagingRef.current = true;
+    startedRef.current = false;
     setStaging(true);
     setError(null);
     const current = () => alive.current && mine === stageSeq.current;
@@ -173,6 +194,7 @@ export function AlbumPicker({ host, onClose, onPickIndividual, onSend, onCancelS
         setError(TOO_MANY);
         return;
       }
+      startedRef.current = true;
       await onSend(refs);
       if (current()) onClose();
     } catch {
@@ -180,6 +202,7 @@ export function AlbumPicker({ host, onClose, onPickIndividual, onSend, onCancelS
     } finally {
       if (mine === stageSeq.current) {
         stagingRef.current = false;
+        startedRef.current = false;
         if (alive.current) setStaging(false);
       }
     }

@@ -7,9 +7,11 @@ import Foundation
 /// device build requests none, so `containerURL()` returns nil. Each caller
 /// must treat nil as "feature off": no crash, no other path, no log.
 ///
-/// Privacy rule: the App Group holds ONLY a thumbnail and a generic title for a
-/// notification. It holds no file name, no device name, no key, no database,
-/// and no identity.
+/// Privacy rule: the `notification-content/` directory of the App Group holds
+/// ONLY a thumbnail and a generic title for a notification. It holds no file
+/// name, no device name, no key, no database, and no identity. The other
+/// directories (`share-inbox/`, `notify/pending-action.json`) have their own
+/// rules.
 enum DaakAppGroup {
   static let identifier = "group.dev.darshit.daak"
   /// The share extension writes shared files and text here.

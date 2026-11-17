@@ -89,6 +89,15 @@ export const batchHost: BatchHost = {
   retry: (peerId) => batchDriver().retry(peerId),
   stop: (peerId) => batchDriver().stop(peerId),
   subscribe: onBatchChange,
+  // Before the engine starts no plan ran, so nothing was left out.
+  takeSkipped: (peerId) => {
+    try {
+      return batchDriver().takeSkipped(peerId);
+    } catch (e) {
+      if (e instanceof Error && e.message === 'NOT_READY') return 0;
+      throw e;
+    }
+  },
 };
 
 const albumHost: AlbumHost = {

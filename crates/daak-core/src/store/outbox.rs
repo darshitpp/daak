@@ -1,5 +1,6 @@
 use super::Db;
 use crate::error::Result;
+use rusqlite::OptionalExtension;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutboxRow {
@@ -14,8 +15,9 @@ pub struct OutboxRow {
     pub created_at: i64,
     pub updated_at: i64,
     /// The time in seconds of the first dial (spec section 15). The 30 minute
-    /// limit counts from it. `None` until the first claim, and again after a
-    /// user Retry. A row with no value uses the time of its next dial.
+    /// limit counts from it. `None` until the row first gets the session of
+    /// its peer (or first fails before a session), and again after a user
+    /// Retry. The claim does not set it. See `Db::start_outbox_clock`.
     pub first_dial_at: Option<i64>,
 }
 
@@ -278,18 +280,36 @@ impl Db {
         self.mark_outbox_sending_at(id, crate::manifest::now_ms() as i64 / 1000)
     }
 
-    /// The claim with an explicit `now`. The claim also starts the delivery
-    /// clock: it writes `first_dial_at = now` only when the row has no value.
-    /// The state change and the clock are one statement, so two drains cannot
-    /// race on the clock. A paused row keeps its old clock.
+    /// The claim with an explicit `now`. The claim does not start the
+    /// delivery clock: a claimed row can wait for the session of its peer,
+    /// and that wait does not use the time (spec section 15). See
+    /// `start_outbox_clock`.
     pub fn mark_outbox_sending_at(&self, id: &[u8; 16], now: i64) -> Result<bool> {
         let n = self.conn().execute(
-            "UPDATE outbox SET state = 'sending', updated_at = ?2,
-                    first_dial_at = COALESCE(first_dial_at, ?2)
+            "UPDATE outbox SET state = 'sending', updated_at = ?2
              WHERE id = ?1 AND state = 'pending'",
             rusqlite::params![&id[..], now],
         )?;
         Ok(n > 0)
+    }
+
+    /// Start the delivery clock of a row (spec section 15). The drain calls
+    /// this when the row gets the session of its peer, and when an attempt
+    /// fails before it got the session. The statement writes `now` only when
+    /// the row has no clock, so a paused row keeps its old clock. Returns the
+    /// stored clock, or `None` for an unknown row. A direct send has no row,
+    /// and then the statement matches nothing.
+    pub fn start_outbox_clock(&self, id: &[u8; 16], now: i64) -> Result<Option<i64>> {
+        let v = self
+            .conn()
+            .query_row(
+                "UPDATE outbox SET first_dial_at = COALESCE(first_dial_at, ?2)
+                 WHERE id = ?1 RETURNING first_dial_at",
+                rusqlite::params![&id[..], now],
+                |r| r.get::<_, Option<i64>>(0),
+            )
+            .optional()?;
+        Ok(v.flatten())
     }
 
     /// Wait for another attempt. True only for the caller that actually
@@ -639,32 +659,60 @@ mod tests {
     }
 
     // ------------------------------------- Task 4b: the first dial clock ---
-    // Spec section 15. The 30 minute clock starts at the first claim.
+    // Spec section 15. The 30 minute clock starts when the row gets the
+    // session (`start_outbox_clock`), not at the claim. A row that waits for
+    // the session does not use the time.
 
     fn first_dial(db: &Db, id: u8) -> Option<i64> {
         db.get_outbox(&[id; 16]).unwrap().unwrap().first_dial_at
     }
 
     #[test]
-    fn claim_sets_first_dial_at_once() {
+    fn claim_does_not_set_first_dial_at() {
         let db = Db::open_in_memory().unwrap();
         db.migrate().unwrap();
         db.enqueue_outbox(&row_for(1, 7)).unwrap();
         assert_eq!(first_dial(&db, 1), None, "a queued row has no first dial");
         assert!(db.mark_outbox_sending_at(&[1u8; 16], 1_000).unwrap());
+        assert_eq!(
+            first_dial(&db, 1),
+            None,
+            "the claim does not start the clock"
+        );
+        assert!(db.mark_outbox_failed(&[1u8; 16], 1_001, 0).unwrap());
+        assert!(db.mark_outbox_sending(&[1u8; 16]).unwrap());
+        assert_eq!(first_dial(&db, 1), None, "a later claim does not start it");
+    }
+
+    #[test]
+    fn start_outbox_clock_sets_first_dial_at_once() {
+        let db = Db::open_in_memory().unwrap();
+        db.migrate().unwrap();
+        db.enqueue_outbox(&row_for(1, 7)).unwrap();
+        assert!(db.mark_outbox_sending_at(&[1u8; 16], 900).unwrap());
+        assert_eq!(
+            db.start_outbox_clock(&[1u8; 16], 1_000).unwrap(),
+            Some(1_000)
+        );
         assert_eq!(first_dial(&db, 1), Some(1_000));
-        // A retry claims the row again. The clock does not move.
+        // A retry gets the session again. The clock does not move.
         assert!(db.mark_outbox_failed(&[1u8; 16], 1_001, 0).unwrap());
         assert!(db.mark_outbox_sending_at(&[1u8; 16], 1_003).unwrap());
-        assert_eq!(first_dial(&db, 1), Some(1_000), "a later claim keeps it");
+        assert_eq!(
+            db.start_outbox_clock(&[1u8; 16], 1_003).unwrap(),
+            Some(1_000)
+        );
+        assert_eq!(first_dial(&db, 1), Some(1_000), "a later session keeps it");
         // A crash leaves the row in flight. The start-up reset keeps the clock.
         assert_eq!(db.reset_inflight_outbox().unwrap(), 1);
         assert!(db.mark_outbox_sending_at(&[1u8; 16], 5_000).unwrap());
+        assert_eq!(
+            db.start_outbox_clock(&[1u8; 16], 5_000).unwrap(),
+            Some(1_000)
+        );
         assert_eq!(first_dial(&db, 1), Some(1_000), "a restart keeps it");
-        // The real-clock claim also keeps an existing value.
-        assert_eq!(db.reset_inflight_outbox().unwrap(), 1);
-        assert!(db.mark_outbox_sending(&[1u8; 16]).unwrap());
-        assert_eq!(first_dial(&db, 1), Some(1_000));
+        // An unknown row has no clock, and the call writes nothing.
+        assert_eq!(db.start_outbox_clock(&[2u8; 16], 5_000).unwrap(), None);
     }
 
     #[test]
@@ -673,8 +721,7 @@ mod tests {
         db.migrate().unwrap();
         db.enqueue_outbox(&row_for(1, 7)).unwrap();
         // Eight drains read the same due row and claim it at the same time.
-        // Each drain uses a different `now`. Only one claim wins. The clock
-        // holds the `now` of the winner, and no loser writes a value.
+        // Only one claim wins. No claim writes a clock.
         let handles: Vec<_> = (0..8i64)
             .map(|k| {
                 let db = db.clone();
@@ -687,7 +734,19 @@ mod tests {
         let results: Vec<(i64, bool)> = handles.into_iter().map(|h| h.join().unwrap()).collect();
         let winners: Vec<i64> = results.iter().filter(|r| r.1).map(|r| r.0).collect();
         assert_eq!(winners.len(), 1, "one claim wins: {results:?}");
-        assert_eq!(first_dial(&db, 1), Some(winners[0]));
+        assert_eq!(first_dial(&db, 1), None);
+        // Eight clock starts with a different `now` each. The first write
+        // wins, and every caller reads back the same stored value.
+        let handles: Vec<_> = (0..8i64)
+            .map(|k| {
+                let db = db.clone();
+                std::thread::spawn(move || db.start_outbox_clock(&[1u8; 16], 2_000 + k).unwrap())
+            })
+            .collect();
+        let seen: Vec<Option<i64>> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        let stored = first_dial(&db, 1);
+        assert!(stored.is_some_and(|t| (2_000..2_008).contains(&t)));
+        assert!(seen.iter().all(|s| *s == stored), "{seen:?} vs {stored:?}");
     }
 
     #[test]
@@ -696,10 +755,18 @@ mod tests {
         db.migrate().unwrap();
         db.enqueue_outbox(&row_for(1, 7)).unwrap();
         assert!(db.mark_outbox_sending_at(&[1u8; 16], 1_000).unwrap());
+        assert_eq!(
+            db.start_outbox_clock(&[1u8; 16], 1_000).unwrap(),
+            Some(1_000)
+        );
         assert!(db.mark_outbox_terminal_failed(&[1u8; 16], "test").unwrap());
         assert!(db.retry_outbox_now(&[1u8; 16]).unwrap());
         assert_eq!(first_dial(&db, 1), None, "a user Retry restarts the clock");
         assert!(db.mark_outbox_sending_at(&[1u8; 16], 9_000).unwrap());
+        assert_eq!(
+            db.start_outbox_clock(&[1u8; 16], 9_000).unwrap(),
+            Some(9_000)
+        );
         assert_eq!(first_dial(&db, 1), Some(9_000));
     }
 

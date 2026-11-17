@@ -133,6 +133,11 @@ export type BatchHost = {
   stop: (peerId: string) => Promise<void> | void;
   /** Calls `cb` with a peer id when the plan of that peer changes. Returns the unsubscribe function. */
   subscribe: (cb: (peerId: string) => void) => () => void;
+  /**
+   * The count of items that the ended plans of the peer left out. The call
+   * clears it, so the screen tells the user once. Absent: no count.
+   */
+  takeSkipped?: (peerId: string) => number;
 };
 
 /** The body of a batch row that is paused. */
@@ -443,6 +448,24 @@ export function ThreadScreen({
   // A closed screen has no toast. The provider is gone and its timer would never clear.
 
   const say = (message: string) => { if (alive.current) toast.show(message); };
+  // Final review A4: an album plan leaves out the items that it cannot read.
+  // The count goes when the plan ends, so tell the user once: when the plan
+  // of this peer ends, or when the thread opens after it ended.
+  const sayRef = useRef(say);
+  sayRef.current = say;
+  useEffect(() => {
+    if (!batch?.takeSkipped) return undefined;
+    const tell = () => {
+      const n = batch.takeSkipped?.(peerDeviceId) ?? 0;
+      if (n > 0) {
+        sayRef.current(n === 1
+          ? '1 item could not be read and was not sent.'
+          : `${n} items could not be read and were not sent.`);
+      }
+    };
+    tell();
+    return batch.subscribe((id) => { if (id === peerDeviceId) tell(); });
+  }, [batch, peerDeviceId]);
   const seq = useRef(0);
   const frame = useRef<ReturnType<typeof requestAnimationFrame> | null>(null);
   const scroller = useRef<ScrollView>(null);
