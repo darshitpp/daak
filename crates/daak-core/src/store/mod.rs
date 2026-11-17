@@ -97,6 +97,15 @@ impl Db {
             );
             CREATE INDEX IF NOT EXISTS idx_transfers_peer_state ON transfers(peer_device_id, state);
 
+            -- The picked file of each binary item of a sent transfer. Only the
+            -- thread preview reads it. The rows go with the transfer.
+            CREATE TABLE IF NOT EXISTS outbound_sources (
+              transfer_id BLOB NOT NULL REFERENCES transfers(transfer_id) ON DELETE CASCADE,
+              item_index  INTEGER NOT NULL,
+              path        TEXT NOT NULL,
+              PRIMARY KEY (transfer_id, item_index)
+            );
+
             CREATE TABLE IF NOT EXISTS transfer_items (
               transfer_id BLOB NOT NULL REFERENCES transfers(transfer_id) ON DELETE CASCADE,
               item_index  INTEGER NOT NULL,

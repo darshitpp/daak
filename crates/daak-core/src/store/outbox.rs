@@ -78,11 +78,15 @@ impl Db {
         &self,
         o: &OutboxRow,
         t: &crate::store::transfers::TransferRow,
+        sources: &[(u32, String)],
     ) -> Result<()> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
         insert_outbox(&tx, o)?;
         crate::store::transfers::insert_transfer(&tx, t)?;
+        for (index, path) in sources {
+            crate::store::transfers::put_outbound_source(&tx, &t.transfer_id, *index, path)?;
+        }
         tx.commit()?;
         Ok(())
     }

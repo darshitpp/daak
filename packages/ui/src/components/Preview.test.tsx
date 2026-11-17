@@ -7,7 +7,7 @@ import { fakeEngine } from '../testing/fakeEngine';
 import { threadItem, threadPage } from '../testing/threadFixtures';
 import { ToastProvider } from './Toast';
 import { ThreadScreen } from '../screens/ThreadScreen';
-import { Preview, extLabel, memoThumbs, previewKind, visibleKeys } from './Preview';
+import { Preview, extLabel, memoThumbs, previewKind, previewPath, visibleKeys } from './Preview';
 
 const settle = (ms = 30) => act(async () => { await new Promise((r) => setTimeout(r, ms)); });
 
@@ -119,9 +119,43 @@ describe('Preview', () => {
     }
     expect(make).not.toHaveBeenCalled();
     // The sender has the file. A sent item that waits can show its preview.
-    render(<Preview item={photo({ direction: 'out', state: 'pending', transferState: 'queued' })} visible thumb={memoThumbs(make)} />);
+    render(<Preview item={photo({ direction: 'out', state: 'pending', transferState: 'queued', destPath: null, sourcePath: '/stage/beach.jpg' })} visible thumb={memoThumbs(make)} />);
     await settle();
     expect(make).toHaveBeenCalledTimes(1);
+  });
+
+  it('a sent photo with a sourcePath gives a preview path', async () => {
+    const item = photo({ direction: 'out', state: 'done', destPath: null, sourcePath: '/stage/beach.jpg' });
+    expect(previewPath(item)).toBe('/stage/beach.jpg');
+    const make = jest.fn(async () => '/cache/s.jpg');
+    render(<Preview item={item} visible thumb={memoThumbs(make)} />);
+    await settle();
+    expect(make).toHaveBeenCalledWith('/stage/beach.jpg');
+    expect(screen.getByTestId('preview-image')).toBeTruthy();
+  });
+
+  it('a received photo still uses destPath', () => {
+    expect(previewPath(photo({ direction: 'in', state: 'done', sourcePath: '/other.jpg' }))).toBe('/d/beach.jpg');
+  });
+
+  it('a sent item with no sourcePath gives the tile', async () => {
+    const item = photo({ direction: 'out', state: 'done', destPath: '/d/beach.jpg', sourcePath: null });
+    expect(previewPath(item)).toBeNull();
+    expect(previewPath({ ...item, sourcePath: undefined })).toBeNull();
+    const make = jest.fn(async () => '/cache/s.jpg');
+    render(<Preview item={item} visible thumb={memoThumbs(make)} />);
+    await settle();
+    expect(make).not.toHaveBeenCalled();
+    expect(screen.getByTestId('preview-tile')).toHaveTextContent('JPG');
+  });
+
+  it('a sent item whose decode returns null shows the tile', async () => {
+    const make = jest.fn(async () => null);
+    render(<Preview item={photo({ direction: 'out', state: 'done', destPath: null, sourcePath: '/gone/beach.jpg' })} visible thumb={memoThumbs(make)} />);
+    await settle();
+    expect(make).toHaveBeenCalledWith('/gone/beach.jpg');
+    expect(screen.getByTestId('preview-tile')).toHaveTextContent('JPG');
+    expect(screen.queryByTestId('preview-image')).toBeNull();
   });
 
   it('a file that is not a photo or a video makes no call', async () => {

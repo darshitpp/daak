@@ -209,7 +209,9 @@ export function folderTree(children: ThreadItem[]): TreeNode[] {
 export function pathsToThreadItems(paths: { path: string; size: number }[], root?: string): ThreadItem[] {
   return paths.map(({ path, size }, itemIndex) => ({
     transferId: '', itemIndex, direction: 'out', type: 'file', name: path.split('/').pop() ?? path, size, text: null,
-    state: 'pending', destPath: root === undefined ? path : `${root}/${path}`, at: 0, transferState: 'queued', error: null,
+    state: 'pending', destPath: root === undefined ? path : `${root}/${path}`,
+    // A sent item shows its preview from sourcePath. destPath stays for the tree.
+    sourcePath: root === undefined ? path : `${root}/${path}`, at: 0, transferState: 'queued', error: null,
     group: { name: '', rel: path, files: paths.length, bytes: 0 },
   }));
 }

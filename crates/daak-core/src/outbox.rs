@@ -115,7 +115,17 @@ pub fn enqueue(
     };
     // One transaction: a durable outbox row with no `transfers` row is a share
     // the UI cannot list and cancel cannot relabel.
-    db.enqueue_outbox_with_transfer(&row, &transfer)?;
+    // The source rows join the same transaction. `files` can be shorter than
+    // the item list, so only the given paths are recorded.
+    let sources: Vec<(u32, String)> = manifest
+        .binary_items()
+        .filter_map(|i| {
+            files
+                .get(i.index as usize)
+                .map(|p| (i.index, p.to_string_lossy().into_owned()))
+        })
+        .collect();
+    db.enqueue_outbox_with_transfer(&row, &transfer, &sources)?;
     Ok(id)
 }
 

@@ -33,6 +33,8 @@ pub struct ThreadItem {
     // One of the 6 item states. received is not a state.
     pub state: String,
     pub dest_path: Option<String>,
+    // The picked file of a sent item. None for a received or a text item.
+    pub source_path: Option<String>,
     // transfers.created_at, unix seconds.
     pub at: i64,
     // transfers.state. The UI reads it to show Waiting to send.
@@ -230,6 +232,7 @@ pub(crate) fn page_item_json(i: &ThreadItem) -> serde_json::Value {
         "text": i.text,
         "state": i.state,
         "destPath": i.dest_path,
+        "sourcePath": i.source_path,
         "at": i.at,
         "transferState": i.transfer_state,
         "error": i.error,
@@ -309,6 +312,12 @@ fn trim_text_to_budget(items: &mut Vec<ThreadItem>) {
 fn expand(db: &Db, t: &TransferRow, out: &mut Vec<ThreadItem>) -> Result<()> {
     let outbound = t.direction == "out";
     let overlay: Vec<ItemRow> = db.list_items(&t.transfer_id)?;
+    // One read for each transfer. Only a sent transfer has source rows.
+    let sources: HashMap<u32, String> = if outbound {
+        db.outbound_sources(&t.transfer_id)?.into_iter().collect()
+    } else {
+        HashMap::new()
+    };
     let find = |idx: u32| overlay.iter().find(|r| r.item_index == idx);
     let make = |index: u32,
                 is_text: bool,
@@ -329,6 +338,7 @@ fn expand(db: &Db, t: &TransferRow, out: &mut Vec<ThreadItem>) -> Result<()> {
                 .map(|r| r.state.clone())
                 .unwrap_or_else(|| derive_state(outbound, &t.state).to_string()),
             dest_path: row.and_then(|r| r.dest_path.clone()),
+            source_path: sources.get(&index).cloned(),
             at: t.created_at,
             transfer_state: t.state.clone(),
             error: t.error.clone(),
@@ -498,6 +508,7 @@ mod tests {
             text: Some("hi".into()),
             state: "done".into(),
             dest_path: None,
+            source_path: None,
             at: 123,
             transfer_state: "done".into(),
             error: None,
@@ -672,6 +683,35 @@ mod tests {
         assert_eq!(page.items[0].state, "quarantined");
         assert_eq!(page.items[0].dest_path.as_deref(), Some("/tmp/a.jpg"));
         assert!(!page.items[0].outbound);
+    }
+
+    #[test]
+    fn an_outbound_file_item_reports_its_source_as_source_path_and_dest_path_stays_none() {
+        let db = db();
+        let m = manifest(vec![Item::text(0, "n"), file(1, "a.jpg", 5)]);
+        put(&db, 2, 3, "out", "done", 100, m.to_cbor().unwrap(), 2);
+        db.put_outbound_source(&[2u8; 16], 1, "/pick/a.jpg")
+            .unwrap();
+        let page = list_thread(&db, &[3u8; 16], 50, None).unwrap();
+        assert_eq!(page.items[0].source_path, None);
+        assert_eq!(page.items[1].source_path.as_deref(), Some("/pick/a.jpg"));
+        assert_eq!(page.items[1].dest_path, None);
+        let j = page_item_json(&page.items[1]);
+        assert_eq!(j["sourcePath"], "/pick/a.jpg");
+        assert!(j["destPath"].is_null());
+    }
+
+    #[test]
+    fn an_inbound_item_has_no_source_path() {
+        let db = db();
+        let m = manifest(vec![file(0, "a.jpg", 5)]);
+        put(&db, 2, 3, "in", "done", 100, m.to_cbor().unwrap(), 1);
+        // A stray row must not show on an inbound item.
+        db.put_outbound_source(&[2u8; 16], 0, "/pick/a.jpg")
+            .unwrap();
+        let page = list_thread(&db, &[3u8; 16], 50, None).unwrap();
+        assert_eq!(page.items[0].source_path, None);
+        assert!(page_item_json(&page.items[0])["sourcePath"].is_null());
     }
 
     #[test]

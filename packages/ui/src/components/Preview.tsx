@@ -40,9 +40,14 @@ export function extLabel(name: string | null): string {
  * the file, so a sent item can decode in each state.
  */
 export function previewPath(item: ThreadItem): string | null {
-  if (item.type !== 'file' || item.state === 'quarantined' || item.destPath === null) return null;
+  if (item.type !== 'file' || item.state === 'quarantined') return null;
   if (item.direction === 'in' && item.state !== 'done') return null;
-  return previewKind(item.name) === 'file' ? null : item.destPath;
+  // A sent item has no destPath. Open, Share and the folder sheet read
+  // destPath, so a sender file must not use it. Only the preview reads
+  // sourcePath.
+  const path = item.direction === 'out' ? item.sourcePath ?? null : item.destPath;
+  if (path === null) return null;
+  return previewKind(item.name) === 'file' ? null : path;
 }
 
 /** One decode for each file for the life of the screen. */
