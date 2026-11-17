@@ -1004,11 +1004,22 @@ describe('Android saves to MediaStore without a permission', () => {
     expect(fn).toContain('paths.getString(it) ?: ""');
   });
 
-  it('adds no storage permission', () => {
+  // Task 12b: the album picker reads MediaStore. The save still needs no
+  // permission. The read permissions are the four of the plan (Photos), and
+  // nothing more.
+  it('adds no write permission, and only the album read permissions', () => {
     expect(manifest).not.toContain('WRITE_EXTERNAL_STORAGE');
-    expect(manifest).not.toContain('READ_MEDIA_IMAGES');
-    expect(manifest).not.toContain('READ_MEDIA_VIDEO');
     expect(manifest).not.toContain('READ_MEDIA_AUDIO');
+    // The manifest comment names the two refused permissions, so read the elements.
+    const granted = [...manifest.matchAll(/<uses-permission\s+android:name="android\.permission\.(\w+)"/g)].map((m) => m[1]);
+    expect(granted).not.toContain('MANAGE_EXTERNAL_STORAGE');
+    expect(granted).not.toContain('ACCESS_MEDIA_LOCATION');
+    const media = [...manifest.matchAll(/<uses-permission\s+android:name="android\.permission\.(READ_[A-Z_]+)"([^>]*)\/>/g)];
+    expect(media.map((m) => m[1]).sort()).toEqual(
+      ['READ_EXTERNAL_STORAGE', 'READ_MEDIA_IMAGES', 'READ_MEDIA_VIDEO', 'READ_MEDIA_VISUAL_USER_SELECTED'],
+    );
+    const storage = media.find((m) => m[1] === 'READ_EXTERNAL_STORAGE')!;
+    expect(storage[2]).toMatch(/android:maxSdkVersion="32"/);
   });
 });
 
@@ -1986,7 +1997,10 @@ describe('iOS media pick and materialize', () => {
     expect(a).toContain('PHAsset.fetchAssets(withLocalIdentifiers: [token], options: nil)');
     expect(a).toContain('options.isNetworkAccessAllowed = true');
     expect(a).toContain('PHAssetResourceManager.default().writeData(for: resource, toFile: dest, options: options)');
-    expect(a).toContain('safeLeaf(resource.originalFilename)');
+    // Task 12b: an edited resource is named FullSizeRender, so the name takes
+    // the stem of the unedited resource and the extension of the sent one.
+    expect(a).toContain('safeLeaf(Self.assetFileName(resource, among: PHAssetResource.assetResources(for: asset)))');
+    expect(body(share, 'static func assetFileName(')).toContain('.deletingPathExtension + "." + ext');
     // An edited asset sends the current version, as the provider path does.
     expect(body(share, 'static func originalResource(')).toContain(
       'let order: [PHAssetResourceType] = [.fullSizePhoto, .fullSizeVideo, .photo, .video]',
@@ -2070,7 +2084,7 @@ describe('iOS media pick and materialize', () => {
 
   it('NSPhotoLibraryUsageDescription is in Info.plist', () => {
     expect(plist).toMatch(
-      /<key>NSPhotoLibraryUsageDescription<\/key>\s*<string>Daak reads the photos and videos that you choose to send\.<\/string>/,
+      /<key>NSPhotoLibraryUsageDescription<\/key>\s*<string>Daak reads your photo albums so you can send a whole album\. Photos go only to your paired device\.<\/string>/,
     );
   });
 });
@@ -2170,5 +2184,98 @@ describe('releaseMedia gives the persisted media grants back', () => {
     expect(fn).toContain('resolve(nil)');
     expect(fn).not.toContain('reject(');
     expect(mm).toMatch(/RCT_EXTERN_METHOD\(releaseMedia:\(NSString \*\)tokensJson/);
+  });
+});
+
+// Task 12b: the album methods. They are optional in the Spec, so the facade
+// (`packages/platform/src/albums.ts`) can treat a missing one as "no albums".
+// iOS and Android implement all four. No unit-test target exists for Swift,
+// and JUnit tests only the pure Kotlin rules (AlbumAccessTest). These pins
+// prove that a call is in the source. A device must prove the behaviour.
+describe('album methods (Task 12b)', () => {
+  const kt = read(repo + 'modules/rn-share/android/src/main/java/dev/darshit/daak/share/DaakShareModule.kt');
+  const spec = read(repo + 'modules/rn-share/js/NativeDaakShare.ts');
+  const swift = read(repo + 'modules/rn-share/ios/DaakShare.swift');
+  const mm = read(repo + 'modules/rn-share/ios/DaakShare.mm');
+  const fnOf = (src: string, name: string) => {
+    const at = src.indexOf(name);
+    expect(at).toBeGreaterThan(-1);
+    const rest = src.slice(at);
+    const end = rest.slice(1).search(/\n  (@objc )?(override |private |static )?(fun|func) |\n}\n/);
+    return end === -1 ? rest : rest.slice(0, end + 1);
+  };
+
+  it('the Spec declares the four album methods as optional', () => {
+    expect(spec).toMatch(/^ {2}albumAccess\?\(\): Promise<string>;/m);
+    expect(spec).toMatch(/^ {2}requestAlbumAccess\?\(\): Promise<string>;/m);
+    expect(spec).toMatch(/^ {2}listAlbums\?\(\): Promise<string>;/m);
+    expect(spec).toMatch(/^ {2}albumRefs\?\(albumId: string, skipICloud: boolean\): Promise<string>;/m);
+  });
+
+  it('Android overrides the four album methods', () => {
+    expect(kt).toMatch(/override fun albumAccess\(promise: Promise\)/);
+    expect(kt).toMatch(/override fun requestAlbumAccess\(promise: Promise\)/);
+    expect(kt).toMatch(/override fun listAlbums\(promise: Promise\)/);
+    expect(kt).toMatch(/override fun albumRefs\(albumId: String, skipICloud: Boolean, promise: Promise\)/);
+  });
+
+  it('iOS declares the four album methods in Swift and in the .mm table', () => {
+    expect(swift).toMatch(/@objc func albumAccess\(_ resolve: @escaping RCTPromiseResolveBlock/);
+    expect(swift).toMatch(/@objc func requestAlbumAccess\(_ resolve: @escaping RCTPromiseResolveBlock/);
+    expect(swift).toMatch(/@objc func listAlbums\(_ resolve: @escaping RCTPromiseResolveBlock/);
+    expect(swift).toMatch(/@objc func albumRefs\(_ albumId: String, skipICloud: Bool,/);
+    expect(mm).toContain('RCT_EXTERN_METHOD(albumAccess:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject)');
+    expect(mm).toContain('RCT_EXTERN_METHOD(requestAlbumAccess:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject)');
+    expect(mm).toContain('RCT_EXTERN_METHOD(listAlbums:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject)');
+    expect(mm).toMatch(/RCT_EXTERN_METHOD\(albumRefs:\(NSString \*\)albumId skipICloud:\(BOOL\)skipICloud\s+resolve:/);
+  });
+
+  it('albumAccess never asks the user', () => {
+    const ios = fnOf(swift, '@objc func albumAccess(');
+    expect(ios).toContain('PHPhotoLibrary.authorizationStatus(for: .readWrite)');
+    expect(ios).not.toContain('requestAuthorization');
+    const android = fnOf(kt, 'private fun albumState(');
+    expect(android).toContain('ContextCompat.checkSelfPermission');
+    expect(fnOf(kt, 'override fun albumAccess(') + android).not.toContain('requestPermissions');
+  });
+
+  it('only requestAlbumAccess asks, through the current activity on Android', () => {
+    expect(fnOf(swift, '@objc func requestAlbumAccess(')).toContain('PHPhotoLibrary.requestAuthorization(for: .readWrite)');
+    const req = fnOf(kt, 'override fun requestAlbumAccess(');
+    expect(req).toContain('PermissionAwareActivity');
+    expect(req).toContain('requestPermissions(DaakAlbums.requested(Build.VERSION.SDK_INT), PERM_ALBUMS, albumListener)');
+  });
+
+  it('iOS reads only: the album code makes no library change', () => {
+    const albums = swift.slice(swift.indexOf('// MARK: - Albums'), swift.indexOf('// MARK: - Thumbnails'));
+    expect(albums.length).toBeGreaterThan(0);
+    expect(albums).not.toMatch(/performChanges|PHAssetChangeRequest|PHAssetCollectionChangeRequest|deleteAssets/);
+    expect(albums).not.toMatch(/NSLog|print\(|os_log|Logger\(/);
+  });
+
+  it('the iOS iCloud probe never downloads', () => {
+    const probe = fnOf(swift, 'static func probe(');
+    expect(probe).toContain('options.isNetworkAccessAllowed = false');
+    expect(probe).toContain('PHPhotosError.Code.networkAccessRequired');
+    expect(probe).not.toContain('isNetworkAccessAllowed = true');
+    expect(swift).toContain('static let maxOpenProbes = 16');
+  });
+
+  it('an album ref uses the token model of a pick, and a Live Photo video has its own token', () => {
+    const items = fnOf(swift, 'static func albumItems(');
+    expect(items).toContain('token: asset.localIdentifier');
+    expect(items).toContain('token: liveVideoPrefix + asset.localIdentifier');
+    const mat = fnOf(swift, 'private func materializeAsset(');
+    expect(mat).toContain('token.hasPrefix(Self.liveVideoPrefix)');
+    expect(mat).toContain('Self.pairedVideoResource(asset)');
+  });
+
+  it('Android albumRefs refuses a bad id and binds the id as an argument', () => {
+    const refs = fnOf(kt, 'override fun albumRefs(');
+    expect(refs).toContain('DaakAlbums.validBucketId(albumId)');
+    expect(refs).toMatch(/promise\.reject\("E_ALBUMS", "[^"]+"\)/);
+    const q = fnOf(kt, 'private fun queryMedia(');
+    expect(q).toContain('"$bucketCol = ?"');
+    expect(q).toContain('arrayOf(it)');
   });
 });

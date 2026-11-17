@@ -49,6 +49,28 @@ export interface Spec extends TurboModule {
    * failure. Never rejects.
    */
   makeThumbnail(path: string): Promise<string | null>;
+  /**
+   * The album methods (spec section 7). Optional: the facade
+   * (`packages/platform/src/albums.ts`) treats a missing method as "albums are
+   * not supported". iOS and Android implement all four. Read access only.
+   *
+   * `albumAccess` resolves `'full' | 'limited' | 'denied'`. It never asks the
+   * user. A state that was never asked gives `'denied'`.
+   */
+  albumAccess?(): Promise<string>;
+  /** Asks the user for read access once, then resolves the state word. */
+  requestAlbumAccess?(): Promise<string>;
+  /**
+   * JSON text of `Array<{ id; name; count; bytes }>`. `count` and `bytes`
+   * count a Live Photo as 2 items. `[]` without access.
+   */
+  listAlbums?(): Promise<string>;
+  /**
+   * JSON text of `Array<{ token; name; size: number | null; iCloud?: true }>`.
+   * Each token goes to `materialize`. A Live Photo gives 2 refs. An unknown
+   * album id gives `[]`. With `skipICloud`, an iCloud-only item is left out.
+   */
+  albumRefs?(albumId: string, skipICloud: boolean): Promise<string>;
   consumePendingInbox(): Promise<string>;
   /** Drains ONLY `share-inbox/intent-sends/`. Never touches `batches/`. */
   consumeIntentSends(): Promise<string>;

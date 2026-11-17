@@ -3,6 +3,7 @@ package dev.darshit.daak.share
 import android.app.Activity
 import android.content.ClipData
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
@@ -18,9 +19,12 @@ import android.system.ErrnoException
 import android.system.OsConstants
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.facebook.react.bridge.*
 import com.facebook.react.module.annotations.ReactModule
+import com.facebook.react.modules.core.PermissionAwareActivity
+import com.facebook.react.modules.core.PermissionListener
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileNotFoundException
@@ -44,6 +48,8 @@ class DaakShareModule(private val ctx: ReactApplicationContext) : NativeDaakShar
     private const val PICK = 4711
     private const val PICK_FOLDER = 4712
     private const val PICK_MEDIA = 4713
+    // The request code of the album permission request.
+    private const val PERM_ALBUMS = 4714
     // The photo picker allows up to 5000 items. The JSON size follows this cap.
     private const val MAX_MEDIA = 5000
     // Room for the file system, on top of the size of one item. A copy that
@@ -376,6 +382,127 @@ class DaakShareModule(private val ctx: ReactApplicationContext) : NativeDaakShar
         Matrix().apply { postRotate(degrees.toFloat()) }, true)
     if (turned !== bitmap) bitmap.recycle()
     return turned
+  }
+
+  // Albums (spec section 7). DaakAlbums holds the pure rules. Read access only.
+  // No call here logs a name, an id, or a URI.
+
+  /** The promise of the open album permission request. Main thread only. */
+  private var albumPromise: Promise? = null
+
+  /** The answer of the album permission request. It reads the grants again. */
+  private val albumListener = PermissionListener { requestCode, _, _ ->
+    if (requestCode != PERM_ALBUMS) return@PermissionListener false
+    val promise = albumPromise
+    albumPromise = null
+    promise?.resolve(albumState())
+    true
+  }
+
+  /** The access state from the current grants. It never asks the user. */
+  private fun albumState(): String = try {
+    val sdk = Build.VERSION.SDK_INT
+    val granted = DaakAlbums.requested(sdk)
+      .filter { ContextCompat.checkSelfPermission(ctx, it) == PackageManager.PERMISSION_GRANTED }
+      .toSet()
+    DaakAlbums.state(sdk, granted)
+  } catch (_: Throwable) {
+    "denied"
+  }
+
+  /** The access state. It never asks the user. */
+  override fun albumAccess(promise: Promise) = promise.resolve(albumState())
+
+  /**
+   * Ask for read access through the current activity, then resolve the new
+   * state. With full access, or with no activity, or with a request that is
+   * open, it resolves the current state and asks nothing.
+   */
+  override fun requestAlbumAccess(promise: Promise) {
+    UiThreadUtil.runOnUiThread {
+      val now = albumState()
+      val activity = currentActivity
+      if (now == "full" || activity !is PermissionAwareActivity || albumPromise != null) {
+        promise.resolve(now)
+        return@runOnUiThread
+      }
+      albumPromise = promise
+      try {
+        activity.requestPermissions(DaakAlbums.requested(Build.VERSION.SDK_INT), PERM_ALBUMS, albumListener)
+      } catch (_: Throwable) {
+        albumPromise = null
+        promise.resolve(now)
+      }
+    }
+  }
+
+  /** The albums as JSON text. One album for each MediaStore bucket. `[]` without access. */
+  override fun listAlbums(promise: Promise) {
+    thread(name = "daak-albums") {
+      try {
+        if (albumState() == "denied") return@thread promise.resolve("[]")
+        val out = JSONArray()
+        for (a in DaakAlbums.group(queryMedia(null))) {
+          out.put(JSONObject().put("id", a.id).put("name", a.name).put("count", a.count).put("bytes", a.bytes))
+        }
+        promise.resolve(out.toString())
+      } catch (_: Throwable) {
+        promise.reject("E_ALBUMS", "the albums could not be read")
+      }
+    }
+  }
+
+  /**
+   * The items of one bucket as media refs. Each token is a MediaStore content
+   * URI, so materialize copies it as it copies a picked item. Android has no
+   * iCloud, so skipICloud changes nothing. A bad id gives `[]`.
+   */
+  override fun albumRefs(albumId: String, skipICloud: Boolean, promise: Promise) {
+    thread(name = "daak-album-refs") {
+      try {
+        if (!DaakAlbums.validBucketId(albumId) || albumState() == "denied") return@thread promise.resolve("[]")
+        val out = JSONArray()
+        for (r in DaakAlbums.refs(queryMedia(albumId))) {
+          out.put(JSONObject().put("token", r.token).put("name", r.name).put("size", r.size ?: JSONObject.NULL))
+        }
+        promise.resolve(out.toString())
+      } catch (_: Throwable) {
+        promise.reject("E_ALBUMS", "the album could not be read")
+      }
+    }
+  }
+
+  /**
+   * The image and video rows of MediaStore, of one bucket or of all buckets.
+   * Under partial access (API 34) MediaStore gives only the allowed items.
+   * The bucket id is a bound argument, never part of the SQL text.
+   */
+  private fun queryMedia(bucketId: String?): List<DaakAlbums.Row> {
+    val bucketCol = MediaStore.Images.ImageColumns.BUCKET_ID
+    val cols = arrayOf(
+      MediaStore.MediaColumns._ID, bucketCol, MediaStore.Images.ImageColumns.BUCKET_DISPLAY_NAME,
+      MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.SIZE, MediaStore.MediaColumns.DATE_ADDED)
+    val where = bucketId?.let { "$bucketCol = ?" }
+    val args = bucketId?.let { arrayOf(it) }
+    val rows = mutableListOf<DaakAlbums.Row>()
+    val sources = listOf(
+      MediaStore.Images.Media.EXTERNAL_CONTENT_URI to false,
+      MediaStore.Video.Media.EXTERNAL_CONTENT_URI to true)
+    for ((uri, video) in sources) {
+      ctx.contentResolver.query(uri, cols, where, args, null)?.use { c ->
+        while (c.moveToNext()) {
+          rows.add(DaakAlbums.Row(
+            id = c.getLong(0),
+            video = video,
+            bucketId = if (c.isNull(1)) null else c.getString(1),
+            bucketName = if (c.isNull(2)) null else c.getString(2),
+            name = if (c.isNull(3)) null else c.getString(3),
+            size = if (c.isNull(4)) null else c.getLong(4),
+            added = if (c.isNull(5)) 0L else c.getLong(5)))
+        }
+      }
+    }
+    return rows
   }
 
   override fun consumePendingInbox(promise: Promise) = promise.resolve(ShareInbox.drainToJson(ctx))

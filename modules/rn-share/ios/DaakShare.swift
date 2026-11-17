@@ -260,11 +260,16 @@ class DaakShare: NSObject {
     }
   }
 
-  /// Copy an asset of a restored plan. Only this path asks for Photos access.
-  /// Under limited access an asset outside the selection does not resolve.
+  /// Copy an asset of a restored plan or of an album. Only this path asks for
+  /// Photos access. Under limited access an asset outside the selection does
+  /// not resolve. A token with `liveVideoPrefix` copies the paired video of a
+  /// Live Photo. The user picked the item or its album before this call, so
+  /// the iCloud download below is allowed (plan rule: Photos).
   private func materializeAsset(_ token: String,
                                 resolve: @escaping RCTPromiseResolveBlock,
                                 reject: @escaping RCTPromiseRejectBlock) {
+    let live = token.hasPrefix(Self.liveVideoPrefix)
+    let token = live ? String(token.dropFirst(Self.liveVideoPrefix.count)) : token
     var status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
     if status == .notDetermined {
       // This runs on a background queue, so the wait does not block the UI.
@@ -277,7 +282,7 @@ class DaakShare: NSObject {
       MediaFailure.sourceGone.reject(reject); return
     }
     guard let asset = PHAsset.fetchAssets(withLocalIdentifiers: [token], options: nil).firstObject,
-          let resource = Self.originalResource(asset) else {
+          let resource = live ? Self.pairedVideoResource(asset) : Self.originalResource(asset) else {
       MediaFailure.sourceGone.reject(reject); return
     }
     let size = Self.resourceSize(resource)
@@ -291,7 +296,8 @@ class DaakShare: NSObject {
       MediaFailure.noSpace(size + Self.mediaMargin).reject(reject); return
     }
     let slot = DaakShare.newSendSlot()
-    let dest = slot.appendingPathComponent(Self.safeLeaf(resource.originalFilename))
+    let dest = slot.appendingPathComponent(
+      Self.safeLeaf(Self.assetFileName(resource, among: PHAssetResource.assetResources(for: asset))))
     do {
       try fm.createDirectory(at: slot, withIntermediateDirectories: true)
     } catch {
@@ -839,6 +845,285 @@ final class MergedPickerDelegate: NSObject, UIDocumentPickerDelegate {
   static func json(_ files: [String], _ folders: [String]) -> String? {
     guard let data = try? JSONSerialization.data(withJSONObject: ["files": files, "folders": folders]) else { return nil }
     return String(data: data, encoding: .utf8)
+  }
+}
+
+// MARK: - Albums
+
+/// The album methods (spec section 7). The code is in this file and not in a
+/// new file, because a new file needs `pod install` before Xcode compiles it.
+///
+/// Access: PhotoKit has two levels. `.addOnly` cannot read. `.readWrite` is the
+/// only level that reads the library. Daak uses it to READ only. No code here
+/// writes to the library or deletes from it.
+///
+/// No call here logs a name, an identifier, or a path.
+extension DaakShare {
+  /// The token prefix of the paired video of a Live Photo. A PhotoKit local
+  /// identifier never starts with it.
+  static let liveVideoPrefix = "live-video:"
+  /// At most this count of iCloud probes run at one time. It is
+  /// MAX_OPEN_HANDLES in `packages/platform/src/albums.ts`.
+  static let maxOpenProbes = 16
+  /// A probe with no answer in this time counts as "not known".
+  static let probeDeadline: TimeInterval = 10
+
+  /// The smart albums of the list. Hidden and Recently Deleted are not in it.
+  static let smartAlbums: [PHAssetCollectionSubtype] = [
+    .smartAlbumUserLibrary, .smartAlbumFavorites, .smartAlbumRecentlyAdded,
+    .smartAlbumVideos, .smartAlbumSelfPortraits, .smartAlbumLivePhotos,
+    .smartAlbumScreenshots, .smartAlbumPanoramas, .smartAlbumBursts,
+    .smartAlbumSlomoVideos, .smartAlbumTimelapses, .smartAlbumDepthEffect,
+    .smartAlbumLongExposures, .smartAlbumAnimated, .smartAlbumRAW,
+  ]
+
+  /// One file of an album: a photo, a video, or the video of a Live Photo.
+  struct AlbumItem {
+    let token: String
+    let name: String
+    let resource: PHAssetResource
+  }
+
+  /// The JavaScript state word. `notDetermined` gives `denied`: JavaScript has
+  /// no "not asked" state, and `requestAlbumAccess` asks.
+  static func albumState(_ status: PHAuthorizationStatus) -> String {
+    switch status {
+    case .authorized: return "full"
+    case .limited: return "limited"
+    default: return "denied"
+    }
+  }
+
+  static func canReadAlbums() -> Bool {
+    let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+    return status == .authorized || status == .limited
+  }
+
+  /// The access state. It reads the status only and never asks the user.
+  @objc func albumAccess(_ resolve: @escaping RCTPromiseResolveBlock,
+                         reject: @escaping RCTPromiseRejectBlock) {
+    resolve(Self.albumState(PHPhotoLibrary.authorizationStatus(for: .readWrite)))
+  }
+
+  /// Ask for read access. The system shows the prompt only when the user was
+  /// never asked. Otherwise it gives the current status at once.
+  @objc func requestAlbumAccess(_ resolve: @escaping RCTPromiseResolveBlock,
+                                reject: @escaping RCTPromiseRejectBlock) {
+    PHPhotoLibrary.requestAuthorization(for: .readWrite) { status in
+      resolve(Self.albumState(status))
+    }
+  }
+
+  /// The albums as JSON text: `[{ id, name, count, bytes }]`. A Live Photo
+  /// counts as 2 items. An album with no photo and no video has count 0.
+  /// Under limited access PhotoKit gives only the allowed assets. `[]` without
+  /// access. An unknown size counts 0 bytes.
+  @objc func listAlbums(_ resolve: @escaping RCTPromiseResolveBlock,
+                        reject: @escaping RCTPromiseRejectBlock) {
+    DispatchQueue.global(qos: .userInitiated).async {
+      guard Self.canReadAlbums() else { resolve("[]"); return }
+      // One asset is often in more than one album. Measure it once.
+      var measured: [String: (count: Int, bytes: Int64)] = [:]
+      var out: [[String: Any]] = []
+      for collection in Self.albumCollections() {
+        var count = 0
+        var bytes: Int64 = 0
+        Self.fetchMedia(in: collection).enumerateObjects { asset, _, _ in
+          let m = measured[asset.localIdentifier] ?? {
+            let items = Self.albumItems(asset)
+            let m = (count: items.count,
+                     bytes: items.reduce(Int64(0)) { $0 + (Self.resourceSize($1.resource) ?? 0) })
+            measured[asset.localIdentifier] = m
+            return m
+          }()
+          count += m.count
+          bytes += m.bytes
+        }
+        out.append([
+          "id": collection.localIdentifier,
+          "name": collection.localizedTitle ?? "Album",
+          "count": count,
+          "bytes": bytes,
+        ])
+      }
+      resolve(Self.albumJSON(out))
+    }
+  }
+
+  /// The items of one album as media refs: `[{ token, name, size, iCloud? }]`.
+  /// Each token goes to `materialize`, the same path as a picked photo. An
+  /// unknown album id gives `[]`. With `skipICloud`, an item that is only in
+  /// iCloud is left out. The probe never downloads.
+  @objc func albumRefs(_ albumId: String, skipICloud: Bool,
+                       resolve: @escaping RCTPromiseResolveBlock,
+                       reject: @escaping RCTPromiseRejectBlock) {
+    DispatchQueue.global(qos: .userInitiated).async {
+      guard Self.canReadAlbums(),
+            let collection = PHAssetCollection.fetchAssetCollections(
+              withLocalIdentifiers: [albumId], options: nil).firstObject
+      else { resolve("[]"); return }
+      var items: [AlbumItem] = []
+      Self.fetchMedia(in: collection).enumerateObjects { asset, _, _ in
+        items.append(contentsOf: Self.albumItems(asset))
+      }
+      let local = Self.probeLocal(items.map { $0.resource })
+      var out: [[String: Any]] = []
+      for (i, item) in items.enumerated() {
+        // Only a clear "needs the network" answer is iCloud. An unknown answer
+        // is not: materialize then downloads it or rejects NOT_DOWNLOADED.
+        let iCloud = local[i] == false
+        if iCloud && skipICloud { continue }
+        var ref: [String: Any] = [
+          "token": item.token,
+          "name": item.name,
+          "size": Self.resourceSize(item.resource).map { $0 as Any } ?? NSNull(),
+        ]
+        if iCloud { ref["iCloud"] = true }
+        out.append(ref)
+      }
+      resolve(Self.albumJSON(out))
+    }
+  }
+
+  static func albumJSON(_ value: [[String: Any]]) -> String {
+    guard let data = try? JSONSerialization.data(withJSONObject: value) else { return "[]" }
+    return String(data: data, encoding: .utf8) ?? "[]"
+  }
+
+  /// The smart albums of `smartAlbums`, then the albums that the user made.
+  static func albumCollections() -> [PHAssetCollection] {
+    var out: [PHAssetCollection] = []
+    for subtype in smartAlbums {
+      PHAssetCollection.fetchAssetCollections(with: .smartAlbum, subtype: subtype, options: nil)
+        .enumerateObjects { c, _, _ in out.append(c) }
+    }
+    PHAssetCollection.fetchAssetCollections(with: .album, subtype: .albumRegular, options: nil)
+      .enumerateObjects { c, _, _ in out.append(c) }
+    return out
+  }
+
+  /// The photos and videos of an album, newest first. Hidden assets are not in it.
+  static func fetchMedia(in collection: PHAssetCollection) -> PHFetchResult<PHAsset> {
+    let options = PHFetchOptions()
+    options.predicate = NSPredicate(
+      format: "mediaType == %d OR mediaType == %d",
+      PHAssetMediaType.image.rawValue, PHAssetMediaType.video.rawValue)
+    options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+    return PHAsset.fetchAssets(in: collection, options: options)
+  }
+
+  /// The files of one asset. A Live Photo gives the still image and the paired
+  /// video. An edited asset gives its edited version (see originalResource).
+  static func albumItems(_ asset: PHAsset) -> [AlbumItem] {
+    let all = PHAssetResource.assetResources(for: asset)
+    var items: [AlbumItem] = []
+    if let still = originalResource(asset) {
+      items.append(AlbumItem(token: asset.localIdentifier,
+                             name: safeLeaf(assetFileName(still, among: all)), resource: still))
+    }
+    if asset.mediaSubtypes.contains(.photoLive), let video = pairedVideoResource(asset) {
+      items.append(AlbumItem(token: liveVideoPrefix + asset.localIdentifier,
+                             name: safeLeaf(assetFileName(video, among: all)), resource: video))
+    }
+    return items
+  }
+
+  /// The video of a Live Photo. An edited Live Photo gives its edited video.
+  static func pairedVideoResource(_ asset: PHAsset) -> PHAssetResource? {
+    let all = PHAssetResource.assetResources(for: asset)
+    let order: [PHAssetResourceType] = [.fullSizePairedVideo, .pairedVideo]
+    for type in order {
+      if let found = all.first(where: { $0.type == type }) { return found }
+    }
+    return nil
+  }
+
+  /// The file name of a resource. An edited resource has the name
+  /// `FullSizeRender`, so the name of the unedited resource gives the stem.
+  /// The extension comes from the resource that is sent.
+  static func assetFileName(_ resource: PHAssetResource, among all: [PHAssetResource]) -> String {
+    let video = resource.type == .pairedVideo || resource.type == .fullSizePairedVideo
+    let baseTypes: [PHAssetResourceType] = video ? [.pairedVideo] : [.photo, .video]
+    let base = all.first(where: { baseTypes.contains($0.type) })?.originalFilename ?? resource.originalFilename
+    let ext = (resource.originalFilename as NSString).pathExtension
+    if ext.isEmpty { return base }
+    return (base as NSString).deletingPathExtension + "." + ext
+  }
+
+  /// For each resource: true when its bytes are on the device, false when
+  /// PhotoKit needs the network (an iCloud-only item), nil when not known.
+  /// At most maxOpenProbes requests are open at one time. This blocks the
+  /// caller, so it must run off the main thread.
+  static func probeLocal(_ resources: [PHAssetResource]) -> [Bool?] {
+    var results = [Bool?](repeating: nil, count: resources.count)
+    let lock = NSLock()
+    let gate = DispatchSemaphore(value: maxOpenProbes)
+    let group = DispatchGroup()
+    for (i, resource) in resources.enumerated() {
+      gate.wait()
+      group.enter()
+      probe(resource) { answer in
+        lock.lock()
+        results[i] = answer
+        lock.unlock()
+        gate.signal()
+        group.leave()
+      }
+    }
+    group.wait()
+    return results
+  }
+
+  /// The state of one probe. `lock` guards every field.
+  final class Probe {
+    let lock = NSLock()
+    var settled = false
+    var id: PHAssetResourceDataRequestID?
+    var cancelWanted = false
+  }
+
+  /// The documented check: a data request with network access off. The first
+  /// bytes mean the item is on the device, and the request stops there. The
+  /// error `networkAccessRequired` means the item is only in iCloud. Calls
+  /// `done` exactly once, also at the deadline.
+  static func probe(_ resource: PHAssetResource, done: @escaping (Bool?) -> Void) {
+    let manager = PHAssetResourceManager.default()
+    let options = PHAssetResourceRequestOptions()
+    // The probe never downloads. A download leaves the LAN.
+    options.isNetworkAccessAllowed = false
+    let state = Probe()
+    let finish: (Bool?) -> Void = { answer in
+      state.lock.lock()
+      let first = !state.settled
+      state.settled = true
+      state.lock.unlock()
+      if first { done(answer) }
+    }
+    let id = manager.requestData(for: resource, options: options, dataReceivedHandler: { _ in
+      state.lock.lock()
+      let id = state.id
+      if id == nil { state.cancelWanted = true }
+      state.lock.unlock()
+      if let id { manager.cancelDataRequest(id) }
+      finish(true)
+    }, completionHandler: { error in
+      guard let error else { return finish(true) }
+      let e = error as NSError
+      let remote = e.domain == PHPhotosErrorDomain && e.code == PHPhotosError.Code.networkAccessRequired.rawValue
+      finish(remote ? false : nil)
+    })
+    state.lock.lock()
+    state.id = id
+    let cancel = state.cancelWanted
+    state.lock.unlock()
+    if cancel { manager.cancelDataRequest(id) }
+    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + probeDeadline) {
+      state.lock.lock()
+      let open = !state.settled
+      state.lock.unlock()
+      if open { manager.cancelDataRequest(id) }
+      finish(nil)
+    }
   }
 }
 

@@ -60,7 +60,7 @@
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Daak saves the photos and videos you receive to your Photos library.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>Daak reads the photos and videos that you choose to send.</string>
+	<string>Daak reads your photo albums so you can send a whole album. Photos go only to your paired device.</string>
 	<key>RCTNewArchEnabled</key>
 	<true/>
 	<key>UIBackgroundModes</key>
