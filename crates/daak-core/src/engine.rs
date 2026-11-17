@@ -555,6 +555,43 @@ async fn resolve_peer_addr(
     )))
 }
 
+/// The send dial. Each call reads the device map again, so a dial after a
+/// failure uses the newest discovered address. The dial has the
+/// `SEND_CONNECT_DEADLINE`, and then runs the ONE initiator handshake
+/// (`net::secure::open_secure`), which pins the stored static key of the peer.
+/// A failed dial changes no pairing state.
+fn tcp_connector(db: Arc<Db>, identity: Arc<Identity>, devices: SharedDevices) -> BoxConnect {
+    Box::new(move |peer: [u8; 16]| {
+        let db = db.clone();
+        let identity = identity.clone();
+        let devices = devices.clone();
+        Box::pin(async move {
+            let addr = resolve_peer_addr(&devices, &db, &peer).await?;
+            let pairing = db
+                .get_pairing(&peer)?
+                .filter(|p| p.state == "trusted")
+                .ok_or_else(|| CoreError::Protocol("peer is not paired".into()))?;
+            let secret = zeroize::Zeroizing::new(identity.static_secret().to_bytes());
+            let conn = dial_within_deadline(tcp::dial(addr)).await?;
+            crate::net::secure::open_secure(
+                conn,
+                &secret,
+                &pairing.static_dh_pub,
+                identity.device_id(),
+            )
+            .await
+        }) as BoxFutureConn
+    })
+}
+
+/// Run one dial with the `SEND_CONNECT_DEADLINE`. Every dial uses the same
+/// deadline (spec section 16).
+async fn dial_within_deadline<C>(dial: impl std::future::Future<Output = Result<C>>) -> Result<C> {
+    tokio::time::timeout(SEND_CONNECT_DEADLINE, dial)
+        .await
+        .map_err(|_| CoreError::Protocol("connect timed out".into()))?
+}
+
 /// Record a peer that mDNS found. Returns true when the peer was not in the
 /// map before. A TRUSTED peer whose address changed also gets the new address
 /// saved, because a peer picks a new port on every launch and the stored
@@ -712,9 +749,8 @@ pub struct Engine {
     /// claim, success and failure here, and a dropped unauthenticated beacon.
     /// Nothing in `observability` opens a socket.
     observability: Arc<Observability>,
-    /// Battery-saver switch for the outbox drain. The worker loop is seeded at
-    /// spawn time, so the runtime flag lives here and the drain closure reads it
-    /// to pick the backoff cap of each failed attempt.
+    /// Battery-saver switch. The engine keeps the flag for the platform API.
+    /// The retry wait does not read it (spec section 2).
     battery_saver: Arc<std::sync::atomic::AtomicBool>,
     /// When set, a new pairing is stored `pending` and grants nothing until
     /// `confirm_pairing`. Off by default; the app bindings turn it on.
@@ -1100,42 +1136,12 @@ impl Engine {
             session_id,
             presence_state: PresenceState::Online,
         }));
-        // R-T11-3: the registry owns dialling. The connect closure resolves the
-        // peer's SocketAddr from the device map and runs the ONE initiator
-        // handshake (net::secure::open_secure) -- no second handshake anywhere.
+        // R-T11-3: the registry owns dialling. See `tcp_connector`.
         let peer_versions: PeerVersions = Arc::default();
-        let sessions: SharedSessions = {
-            let db = db.clone();
-            let identity = identity.clone();
-            let devices = devices.clone();
-            let connect: BoxConnect = Box::new(move |peer: [u8; 16]| {
-                let db = db.clone();
-                let identity = identity.clone();
-                let devices = devices.clone();
-                Box::pin(async move {
-                    let addr = resolve_peer_addr(&devices, &db, &peer).await?;
-                    let pairing = db
-                        .get_pairing(&peer)?
-                        .filter(|p| p.state == "trusted")
-                        .ok_or_else(|| CoreError::Protocol("peer is not paired".into()))?;
-                    let secret = zeroize::Zeroizing::new(identity.static_secret().to_bytes());
-                    let conn = tokio::time::timeout(SEND_CONNECT_DEADLINE, tcp::dial(addr))
-                        .await
-                        .map_err(|_| CoreError::Protocol("connect timed out".into()))??;
-                    crate::net::secure::open_secure(
-                        conn,
-                        &secret,
-                        &pairing.static_dh_pub,
-                        identity.device_id(),
-                    )
-                    .await
-                }) as BoxFutureConn
-            });
-            Arc::new(Mutex::new(SessionRegistry::new(
-                SESSION_IDLE_TIMEOUT,
-                connect,
-            )))
-        };
+        let sessions: SharedSessions = Arc::new(Mutex::new(SessionRegistry::new(
+            SESSION_IDLE_TIMEOUT,
+            tcp_connector(db.clone(), identity.clone(), devices.clone()),
+        )));
         let battery_saver = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let confirm_required = Arc::new(std::sync::atomic::AtomicBool::new(false));
         // The bounded local trace buffer. Created before the outbox so the
@@ -1147,45 +1153,32 @@ impl Engine {
             let drain_staging = staging.clone();
             let drain_sessions = sessions.clone();
             let drain_tx = tx.clone();
-            let drain_battery = battery_saver.clone();
             let drain_obs = observability.clone();
             let drain_versions = peer_versions.clone();
-            let policy = DrainPolicy::default();
-            // The drain closure reads the battery-saver flag at drain time, so
-            // the cap follows a mode change without rebuilding the worker. A
-            // normal drain uses the policy cap; battery-saver uses the policy's
-            // raised cap.
-            let normal_cap = policy.max_backoff_secs;
-            let saver_cap = DrainPolicy {
-                battery_saver: true,
-                ..policy
-            }
-            .effective_max_backoff_secs();
-            OutboxWorker::spawn_with_policy(db.clone(), policy, move |row| {
-                let max_backoff_secs = if drain_battery.load(std::sync::atomic::Ordering::Relaxed) {
-                    saver_cap
-                } else {
-                    normal_cap
-                };
+            // Battery saver does not change the retry wait (spec section 2).
+            OutboxWorker::spawn_with_policy(db.clone(), DrainPolicy::default(), move |row, wake| {
                 // The worker calls this closure only for the caller that won
-                // the pending->sending claim, so this line marks every drain
-                // claim together with the row it claims.
-                drain_obs.record(TraceLine {
-                    at_ms: crate::manifest::now_ms(),
-                    level: "INFO".into(),
-                    target: "outbox".into(),
-                    message: format!(
-                        "drain claim {} for peer {}",
-                        hex::encode(row.id),
-                        hex::encode(row.peer_device_id)
-                    ),
-                });
+                // the pending->sending claim. A retry runs every 2 s, so this
+                // line is written for the first claim of a row and then at
+                // most once per 30 s.
+                if retry_log_due(row.attempts) {
+                    drain_obs.record(TraceLine {
+                        at_ms: crate::manifest::now_ms(),
+                        level: "INFO".into(),
+                        target: "outbox".into(),
+                        message: format!(
+                            "drain claim {} for peer {}",
+                            hex::encode(row.id),
+                            hex::encode(row.peer_device_id)
+                        ),
+                    });
+                }
                 let ctx = DrainCtx {
                     db: drain_db.clone(),
                     staging: drain_staging.clone(),
                     tx: drain_tx.clone(),
                     sessions: drain_sessions.clone(),
-                    max_backoff_secs,
+                    wake,
                     observability: drain_obs.clone(),
                     peer_versions: drain_versions.clone(),
                 };
@@ -2684,8 +2677,9 @@ impl Engine {
         self.outbox.wake(DrainTrigger::PlatformWake);
     }
 
-    /// Turn battery-saver mode on or off. The outbox drain reads this flag when
-    /// it backs off a failed attempt.
+    /// Turn battery-saver mode on or off. The engine keeps the flag. The
+    /// retry wait does not read it (spec section 2: battery saver does not
+    /// change the wait).
     pub fn set_battery_saver(&self, on: bool) {
         self.battery_saver
             .store(on, std::sync::atomic::Ordering::Relaxed);
@@ -3661,27 +3655,34 @@ struct DrainCtx<T = TcpConn> {
     /// R-T11-12: the SAME sessions the Engine holds, so a drained send reuses
     /// (and re-dials) the same per-peer connection a direct send would.
     sessions: SharedSessions<T>,
-    /// The backoff cap for a failed attempt, resolved from the battery-saver
-    /// flag at drain time (1800s when on, else the worker policy's cap).
-    max_backoff_secs: i64,
+    /// A weak handle to the outbox worker. The drain wakes the worker when the
+    /// row ends in `done`, so the next due row starts at once (the batch gap).
+    wake: mpsc::WeakSender<DrainTrigger>,
     /// The shared trace buffer. The drain records success and failure here.
     observability: Arc<Observability>,
     /// The announced protocol version of each peer, for the resume wait.
     peer_versions: PeerVersions,
 }
 
-/// The send path gives up a TCP connect after this time. The send path
-/// must not wait on a peer that does not answer.
-const SEND_CONNECT_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
+/// The send path gives up a TCP connect after this time. Every dial uses it
+/// (spec section 16, user ruling of 2026-11-17). A LAN connect takes under
+/// 100 ms, and a stale port must not hold an attempt for long.
+pub(crate) const SEND_CONNECT_DEADLINE: std::time::Duration = std::time::Duration::from_secs(3);
 
-/// Give up on a row after this many failed delivery attempts. 100 attempts with
-/// the schedule in `backoff_delay_with` span about 36 to 50 minutes, with the
-/// dial time. This covers a peer that is briefly away without pinning a staged
-/// file forever.
-// The user chose 100 attempts on 2026-11-11. A send to a peer that comes
-// back must start in a few seconds. So the retries are fast, and the count is
-// high so that the rows still wait about 35 minutes or more for the peer.
-const MAX_DELIVERY_ATTEMPTS: u32 = 100;
+/// A send fails for good this many seconds after its first dial (spec section
+/// 2). Until Task 4b adds `first_dial_at`, the drain counts from `created_at`.
+pub(crate) const DELIVERY_LIMIT_SECS: i64 = 1_800;
+
+/// The error text of a send that reached the delivery limit.
+const DELIVERY_LIMIT_ERROR: &str = "Not delivered after 30 minutes";
+
+/// True when a failed attempt writes its log line. A retry waits at least
+/// `RETRY_WAIT_SECS`, so one line for each 15 attempts is at most one line
+/// for each 30 s of one row. The first attempt always logs.
+fn retry_log_due(attempts: u32) -> bool {
+    const EVERY: u32 = (30 / crate::store::outbox::RETRY_WAIT_SECS) as u32;
+    attempts.is_multiple_of(EVERY)
+}
 
 /// R-T10-3: the UPDATEs in cancel/retry match zero rows for an unknown id, so
 /// without this guard both would silently 'succeed' on garbage.
@@ -3816,10 +3817,14 @@ fn held_leaf(item: &crate::store::transfers::ItemRow) -> Result<String> {
     }
 }
 
-/// Back off and retry, or give up. The one decision the retry path makes.
+/// Wait and retry, or give up. The one decision the retry path makes.
 /// Returns the transfers.state the row should now show: `paused` while it is
-/// still retrying (B2 -- a row in backoff is not terminal, and 'failed' would
-/// be indistinguishable from the give-up) and `failed` once it gave up.
+/// still retrying (B2 -- a row in its retry wait is not terminal, and 'failed'
+/// would be indistinguishable from the give-up) and `failed` once it gave up.
+///
+/// The row gives up when `now` is `DELIVERY_LIMIT_SECS` or more after
+/// `first_dial_at`. The subtraction saturates. A `now` before `first_dial_at`
+/// (the clock jumped back) and a `first_dial_at` of `None` never give up.
 ///
 /// `None` means the outbox transition LOST its guard -- the row was canceled
 /// or settled by someone else while this drain was in flight -- so there is no
@@ -3829,18 +3834,17 @@ fn held_leaf(item: &crate::store::transfers::ItemRow) -> Result<String> {
 fn settle_failed_attempt(
     db: &Db,
     id: &[u8; 16],
-    attempts: u32,
+    now: i64,
     jitter: u64,
-    max_backoff_secs: i64,
+    first_dial_at: Option<i64>,
     obs: Option<&Observability>,
 ) -> Result<Option<&'static str>> {
-    let now = crate::manifest::now_ms() as i64 / 1000;
-    let state = if attempts + 1 >= MAX_DELIVERY_ATTEMPTS {
-        let won = db
-            .mark_outbox_terminal_failed(id, &format!("gave up after {} attempts", attempts + 1))?;
+    let expired = first_dial_at.is_some_and(|t| now.saturating_sub(t) >= DELIVERY_LIMIT_SECS);
+    let state = if expired {
+        let won = db.mark_outbox_terminal_failed(id, DELIVERY_LIMIT_ERROR)?;
         won.then_some("failed")
     } else {
-        let won = db.mark_outbox_failed_capped(id, now, jitter, max_backoff_secs)?;
+        let won = db.mark_outbox_failed(id, now, jitter)?;
         won.then_some("paused")
     };
     // Record only when this drain still owned the row, so a lost guard (a
@@ -3850,12 +3854,7 @@ fn settle_failed_attempt(
             at_ms: crate::manifest::now_ms(),
             level: "WARN".into(),
             target: "outbox".into(),
-            message: format!(
-                "drain attempt {} for {} settled {}",
-                attempts + 1,
-                hex::encode(id),
-                state
-            ),
+            message: format!("drain attempt for {} settled {}", hex::encode(id), state),
         });
     }
     Ok(state)
@@ -3867,20 +3866,18 @@ async fn drain_outbox_row<T: crate::net::FrameTransport + Send + 'static>(
     row: OutboxRow,
 ) {
     let db = &ctx.db;
-    let max_backoff_secs = ctx.max_backoff_secs;
     let retry = |jitter: u64| {
-        // R-T10-5: cap the retries. Without this a permanently unreachable peer
-        // (or a permanently bad file) retries forever and never leaves 'failed'.
-        // Only write when this drain still OWNS the row; see the None arm on
-        // settle_failed_attempt.
-        if let Ok(Some(state)) = settle_failed_attempt(
-            db,
-            &row.id,
-            row.attempts,
-            jitter,
-            max_backoff_secs,
-            Some(&ctx.observability),
-        ) {
+        // R-T10-5: limit the retries. Without this a permanently unreachable
+        // peer (or a permanently bad file) retries forever and never leaves
+        // 'failed'. Only write when this drain still OWNS the row; see the
+        // None arm on settle_failed_attempt.
+        // Interim ruling: Task 4b moves the clock to `first_dial_at`.
+        let now = crate::manifest::now_ms() as i64 / 1000;
+        // A retry runs every 2 s. The trace line is rate-limited like the log.
+        let obs = retry_log_due(row.attempts).then_some(ctx.observability.as_ref());
+        if let Ok(Some(state)) =
+            settle_failed_attempt(db, &row.id, now, jitter, Some(row.created_at), obs)
+        {
             // 3.3: a cancel or a revoke that lands during this drain already
             // wrote 'canceled'. Do not relabel it 'failed' or 'paused'.
             let wrote = db
@@ -3891,7 +3888,7 @@ async fn drain_outbox_row<T: crate::net::FrameTransport + Send + 'static>(
             if wrote && state == "failed" {
                 let _ = ctx.tx.send(EngineEvent::TransferFailed {
                     transfer_id: row.id,
-                    error: "the device could not be reached after repeated attempts".into(),
+                    error: DELIVERY_LIMIT_ERROR.into(),
                 });
             }
         }
@@ -3950,11 +3947,11 @@ async fn drain_outbox_row<T: crate::net::FrameTransport + Send + 'static>(
                 .staging
                 .find_staged(&row.payload_id, item.index, item.name.as_deref());
             // B3: a staged file that is NOT THERE will still not be there on
-            // the next attempt, so retrying burns all 100 attempts over about
-            // 36 to 50 minutes to arrive at the same failure. The reachable
+            // the next attempt, so retrying burns the whole 30 minute limit
+            // to arrive at the same failure. The reachable
             // way to get here is cancel (which removes staging) followed by
             // retry, which re-arms the row -- the SEMANTICS of that pair are
-            // parked for the user, but the harm (a silent burn of 36 to 50
+            // parked for the user, but the harm (a silent burn of 30
             // minutes) is not. Terminal on
             // the first attempt, exactly like an undecodable manifest above.
             if !path.exists() {
@@ -4033,14 +4030,19 @@ async fn drain_outbox_row<T: crate::net::FrameTransport + Send + 'static>(
                         transfer_id: row.id,
                     });
                 }
+                // The batch gap: the next due row starts now, not at the next
+                // poll. A failed row does not wake the worker.
+                if let Some(worker) = ctx.wake.upgrade() {
+                    let _ = worker.try_send(DrainTrigger::Timer);
+                }
             }
         }
         Err(e) => {
             // B4: the receiver QUARANTINED an item. That is a verdict about
             // these exact bytes, not a transport hiccup, so it must not enter
             // the retry path: retrying re-sends the same payload, the receiver
-            // recomputes the same hash, and the sender burns all 100 attempts
-            // over about 36 to 50 minutes before a row that cannot succeed
+            // recomputes the same hash, and the sender burns the whole 30 minute
+            // limit before a row that cannot succeed
             // reads 'failed'. Record what the receiver said, settle once, stop.
             //
             // Only the item the ack NAMES is marked. The receiver reports the
@@ -4075,7 +4077,7 @@ async fn drain_outbox_row<T: crate::net::FrameTransport + Send + 'static>(
                 //    `why` below is consumed by tracing::warn! alone. The
                 //    user-visible effect of this whole branch is therefore
                 //    that a quarantined share fails IMMEDIATELY instead of
-                //    after about 36 to 50 minutes of retries -- the wording, not the
+                //    after 30 minutes of retries -- the wording, not the
                 //    timing, is what Phase 4 has to add.
                 match manifest.items.iter().find(|i| i.index == item_index) {
                     Some(item) => {
@@ -4113,12 +4115,17 @@ async fn drain_outbox_row<T: crate::net::FrameTransport + Send + 'static>(
                 );
                 return;
             }
-            tracing::warn!(
-                "outbox drain: send to {} failed: {}",
-                short_id(&row.peer_device_id),
-                log_err(&e)
-            );
-            retry(rand::random::<u64>() % 10);
+            // At most one line for each 30 s of one row. The line holds a
+            // short peer id and the error kind, not an address or a file name.
+            if retry_log_due(row.attempts) {
+                tracing::warn!(
+                    "outbox drain: send to {} failed (attempt {}): {}",
+                    short_id(&row.peer_device_id),
+                    row.attempts + 1,
+                    log_err(&e)
+                );
+            }
+            retry(rand::random::<u64>());
         }
     }
 }
@@ -4941,7 +4948,7 @@ mod tests {
         // Cancel owns the row; the drain's backoff guard matches nothing.
         cancel_with(&db, &staging, id).unwrap();
         assert_eq!(
-            settle_failed_attempt(&db, &id, 0, 0, 600, None).unwrap(),
+            settle_failed_attempt(&db, &id, 10_000, 0, Some(10_000), None).unwrap(),
             None,
             "a lost guard must yield no state to write"
         );
@@ -4958,7 +4965,7 @@ mod tests {
                 .unwrap();
         assert!(db.mark_outbox_sending(&other).unwrap());
         assert_eq!(
-            settle_failed_attempt(&db, &other, 0, 0, 600, None).unwrap(),
+            settle_failed_attempt(&db, &other, 10_000, 0, Some(10_000), None).unwrap(),
             Some("paused")
         );
     }
@@ -5102,11 +5109,20 @@ mod tests {
         cancel_with(&db, &staging, id).unwrap();
         assert_eq!(db.get_outbox(&id).unwrap().unwrap().state, "canceled");
         assert_eq!(
-            settle_failed_attempt(&db, &id, 0, 0, 600, None).unwrap(),
+            settle_failed_attempt(&db, &id, 10_000, 0, Some(10_000), None).unwrap(),
             None
         );
+        // The give-up path loses its guard too.
         assert_eq!(
-            settle_failed_attempt(&db, &id, MAX_DELIVERY_ATTEMPTS - 1, 0, 600, None).unwrap(),
+            settle_failed_attempt(
+                &db,
+                &id,
+                10_000 + DELIVERY_LIMIT_SECS,
+                0,
+                Some(10_000),
+                None
+            )
+            .unwrap(),
             None
         );
         assert!(!db.mark_outbox_awaiting_ack(&id).unwrap());
@@ -5172,7 +5188,7 @@ mod tests {
         // settle_failed_attempt started reporting the lost guard.
         assert!(db.mark_outbox_sending(&[1u8; 16]).unwrap());
         assert_eq!(
-            settle_failed_attempt(&db, &[1u8; 16], 0, 0, 600, None).unwrap(),
+            settle_failed_attempt(&db, &[1u8; 16], 1_000, 0, Some(0), None).unwrap(),
             Some("paused")
         );
         // A SECOND row for the give-up: the first row is no longer `sending`
@@ -5192,15 +5208,14 @@ mod tests {
         })
         .unwrap();
         assert_eq!(
-            settle_failed_attempt(&db, &[9u8; 16], MAX_DELIVERY_ATTEMPTS - 1, 0, 600, None,)
-                .unwrap(),
+            settle_failed_attempt(&db, &[9u8; 16], DELIVERY_LIMIT_SECS, 0, Some(0), None).unwrap(),
             Some("failed"),
             "the give-up is the only terminal failure"
         );
     }
 
-    // B3: a row whose staged bytes are gone must not burn all 100 attempts
-    // over about 36 to 50 minutes. A staged path that is absent is permanent
+    // B3: a row whose staged bytes are gone must not burn the whole 30 minute
+    // limit. A staged path that is absent is permanent
     // (exactly like an undecodable manifest), so it settles terminally on the
     // FIRST attempt. A cancel is final now, so this test removes the files by hand.
     #[tokio::test]
@@ -5251,7 +5266,7 @@ mod tests {
                 staging: staging.clone(),
                 tx: broadcast::channel(8).0,
                 sessions,
-                max_backoff_secs: 600,
+                wake: mpsc::channel(1).0.downgrade(),
                 observability: Arc::new(Observability::default()),
                 peer_versions: Arc::default(),
             },
@@ -5335,7 +5350,7 @@ mod tests {
                 staging: staging.clone(),
                 tx,
                 sessions,
-                max_backoff_secs: 600,
+                wake: mpsc::channel(1).0.downgrade(),
                 observability: Arc::new(Observability::default()),
                 peer_versions: Arc::default(),
             },
@@ -5365,7 +5380,7 @@ mod tests {
     // ---------------------------------------------------------------- B4 ---
     // A receiver-side QUARANTINE is a verdict, not a transport failure. The
     // old code returned the same Err for both, so the generic retry path
-    // burned the whole budget (about 36 to 50 min) and the sender's UI said "failed" for
+    // burned the whole retry limit and the sender's UI said "failed" for
     // a file the receiver deliberately held. Socket-free: a MemConn-backed
     // registry plus a stub peer answers the ack, like session.rs's own test.
     fn stub_peer_registry(
@@ -5483,7 +5498,7 @@ mod tests {
                 staging: staging.clone(),
                 tx,
                 sessions,
-                max_backoff_secs: 600,
+                wake: mpsc::channel(1).0.downgrade(),
                 observability: Arc::new(Observability::default()),
                 peer_versions: Arc::default(),
             },
@@ -5733,7 +5748,7 @@ mod tests {
                 staging: staging.clone(),
                 tx,
                 sessions,
-                max_backoff_secs: 600,
+                wake: mpsc::channel(1).0.downgrade(),
                 observability: Arc::new(Observability::default()),
                 peer_versions,
             },
@@ -5947,7 +5962,8 @@ mod tests {
             )));
         assert!(db.mark_outbox_sending(&id).unwrap());
         let mut row = db.get_outbox(&id).unwrap().unwrap();
-        row.attempts = MAX_DELIVERY_ATTEMPTS - 1;
+        // The first dial was 30 minutes ago (interim: `created_at`).
+        row.created_at = crate::manifest::now_ms() as i64 / 1000 - DELIVERY_LIMIT_SECS;
         let (tx, mut rx) = broadcast::channel(64);
         drain_outbox_row(
             DrainCtx {
@@ -5955,7 +5971,7 @@ mod tests {
                 staging: staging.clone(),
                 tx,
                 sessions,
-                max_backoff_secs: 600,
+                wake: mpsc::channel(1).0.downgrade(),
                 observability: Arc::new(Observability::default()),
                 peer_versions: Arc::default(),
             },
@@ -5969,7 +5985,8 @@ mod tests {
         assert!(
             seen.iter().any(|e| matches!(
                 e,
-                EngineEvent::TransferFailed { transfer_id, .. } if *transfer_id == id
+                EngineEvent::TransferFailed { transfer_id, error }
+                    if *transfer_id == id && error == "Not delivered after 30 minutes"
             )),
             "the give-up sends TransferFailed, got {seen:?}"
         );
@@ -6102,7 +6119,7 @@ mod tests {
     }
 
     #[test]
-    fn retries_back_off_until_the_cap_then_goes_terminal() {
+    fn retries_wait_until_the_limit_then_go_terminal() {
         let db = Db::open_in_memory().unwrap();
         db.migrate().unwrap();
         db.enqueue_outbox(&OutboxRow {
@@ -6121,21 +6138,26 @@ mod tests {
         })
         .unwrap();
 
-        // Every attempt below the cap goes back to pending with a bumped count.
-        for want in 1..MAX_DELIVERY_ATTEMPTS {
+        // Every attempt before the limit goes back to pending with a bumped
+        // count and the 2 s wait. The attempt count never ends the row.
+        let mut want = 0;
+        for now in (0..DELIVERY_LIMIT_SECS).step_by(2) {
+            want += 1;
             assert!(
                 db.mark_outbox_sending(&[1u8; 16]).unwrap(),
                 "the drain re-claims the row it just re-pended"
             );
-            settle_failed_attempt(&db, &[1u8; 16], want - 1, 0, 600, None).unwrap();
+            settle_failed_attempt(&db, &[1u8; 16], now, 0, Some(0), None).unwrap();
             let row = db.get_outbox(&[1u8; 16]).unwrap().unwrap();
-            assert_eq!(row.state, "pending", "attempt {want} must back off");
+            assert_eq!(row.state, "pending", "attempt {want} must wait");
             assert_eq!(row.attempts, want);
+            assert_eq!(row.next_attempt_at, now + 2);
         }
+        assert_eq!(want, 900);
 
-        // The last one is terminal: a row that never leaves 'failed' is the bug.
+        // The limit is terminal: a row that never leaves 'failed' is the bug.
         db.mark_outbox_sending(&[1u8; 16]).unwrap();
-        settle_failed_attempt(&db, &[1u8; 16], MAX_DELIVERY_ATTEMPTS - 1, 0, 600, None).unwrap();
+        settle_failed_attempt(&db, &[1u8; 16], DELIVERY_LIMIT_SECS, 0, Some(0), None).unwrap();
         assert_eq!(db.get_outbox(&[1u8; 16]).unwrap().unwrap().state, "failed");
     }
 
@@ -6195,5 +6217,414 @@ mod tests {
             db.get_item(&[1u8; 16], 5).unwrap().unwrap().state,
             "pending"
         );
+    }
+
+    // ------------------------------------------------- Task 4a: retry ---
+    // Spec sections 2, 15, and 16. Each test gives an explicit `now`, so a
+    // fixture with `created_at: 0` does not expire by accident.
+
+    fn sending_row(id: u8, created_at: i64) -> OutboxRow {
+        OutboxRow {
+            id: [id; 16],
+            payload_id: [id; 16],
+            peer_device_id: [3u8; 16],
+            manifest: vec![],
+            total_bytes: 0,
+            attempts: 0,
+            next_attempt_at: 0,
+            state: "sending".into(),
+            created_at,
+            updated_at: created_at,
+        }
+    }
+
+    #[test]
+    fn limit_pauses_at_1799_and_fails_at_1800() {
+        let db = Db::open_in_memory().unwrap();
+        db.migrate().unwrap();
+        db.enqueue_outbox(&sending_row(1, 1_000)).unwrap();
+        assert_eq!(DELIVERY_LIMIT_SECS, 1_800);
+        assert_eq!(
+            settle_failed_attempt(&db, &[1u8; 16], 1_000 + 1_799, 0, Some(1_000), None).unwrap(),
+            Some("paused")
+        );
+        let row = db.get_outbox(&[1u8; 16]).unwrap().unwrap();
+        assert_eq!(row.state, "pending");
+        assert_eq!(row.next_attempt_at, 1_000 + 1_799 + 2);
+        assert!(db.mark_outbox_sending(&[1u8; 16]).unwrap());
+        assert_eq!(
+            settle_failed_attempt(&db, &[1u8; 16], 1_000 + 1_800, 0, Some(1_000), None).unwrap(),
+            Some("failed")
+        );
+        assert_eq!(db.get_outbox(&[1u8; 16]).unwrap().unwrap().state, "failed");
+    }
+
+    #[test]
+    fn clock_jump_back_does_not_fail() {
+        let db = Db::open_in_memory().unwrap();
+        db.migrate().unwrap();
+        db.enqueue_outbox(&sending_row(1, 50_000)).unwrap();
+        // The clock jumped back. `now` is before the first dial, so the
+        // difference is negative and the row keeps retrying.
+        assert_eq!(
+            settle_failed_attempt(&db, &[1u8; 16], 1_000, 1, Some(50_000), None).unwrap(),
+            Some("paused")
+        );
+        assert_eq!(
+            db.get_outbox(&[1u8; 16]).unwrap().unwrap().next_attempt_at,
+            1_003
+        );
+        // The subtraction saturates. It does not wrap into a large positive value.
+        assert!(db.mark_outbox_sending(&[1u8; 16]).unwrap());
+        assert_eq!(
+            settle_failed_attempt(&db, &[1u8; 16], i64::MIN, 0, Some(i64::MAX), None).unwrap(),
+            Some("paused")
+        );
+    }
+
+    #[test]
+    fn null_first_dial_at_does_not_fail() {
+        let db = Db::open_in_memory().unwrap();
+        db.migrate().unwrap();
+        db.enqueue_outbox(&sending_row(1, 0)).unwrap();
+        assert_eq!(
+            settle_failed_attempt(&db, &[1u8; 16], 1_000_000, 0, None, None).unwrap(),
+            Some("paused")
+        );
+        assert_eq!(
+            db.get_outbox(&[1u8; 16]).unwrap().unwrap().next_attempt_at,
+            1_000_002
+        );
+    }
+
+    fn refusing_registry() -> SharedSessions<crate::net::secure::MemConn> {
+        Arc::new(Mutex::new(SessionRegistry::new(
+            std::time::Duration::from_secs(30),
+            Box::new(
+                |_p: [u8; 16]| -> crate::session::BoxFutureConn<crate::net::secure::MemConn> {
+                    Box::pin(async {
+                        Err(CoreError::Io(std::io::Error::new(
+                            std::io::ErrorKind::ConnectionRefused,
+                            "peer gone",
+                        )))
+                    })
+                },
+            ) as crate::session::BoxConnect<crate::net::secure::MemConn>,
+        )))
+    }
+
+    // Spec section 16: every dial uses a 3 s deadline. The fake dial never
+    // answers. The clock is paused, so each dial ends at exactly 3 s.
+    #[tokio::test(start_paused = true)]
+    async fn a_dial_that_never_answers_fails_after_3_seconds() {
+        assert_eq!(SEND_CONNECT_DEADLINE, std::time::Duration::from_secs(3));
+        let db = Arc::new(Db::open_in_memory().unwrap());
+        db.migrate().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let staging = Arc::new(Staging::new(root.path().to_path_buf()));
+        let id = enqueued_file(&db, &staging);
+        type Spans = Arc<std::sync::Mutex<Vec<(std::time::Duration, String)>>>;
+        let spans: Spans = Arc::default();
+        let seen = spans.clone();
+        let sessions: SharedSessions<crate::net::secure::MemConn> =
+            Arc::new(Mutex::new(SessionRegistry::new(
+                std::time::Duration::from_secs(30),
+                Box::new(move |_p: [u8; 16]| {
+                    let seen = seen.clone();
+                    Box::pin(async move {
+                        let start = tokio::time::Instant::now();
+                        let r = dial_within_deadline(std::future::pending::<
+                            Result<crate::net::secure::MemConn>,
+                        >())
+                        .await;
+                        let e = r.err().expect("a silent dial must fail");
+                        seen.lock().unwrap().push((start.elapsed(), e.to_string()));
+                        Err(e)
+                    })
+                        as crate::session::BoxFutureConn<crate::net::secure::MemConn>
+                }) as crate::session::BoxConnect<crate::net::secure::MemConn>,
+            )));
+        for attempt in 1..=2u32 {
+            drain_one(&db, &staging, sessions.clone(), id).await;
+            let row = db.get_outbox(&id).unwrap().unwrap();
+            assert_eq!(row.state, "pending", "attempt {attempt} retries");
+            assert_eq!(row.attempts, attempt);
+        }
+        let spans = spans.lock().unwrap();
+        assert!(!spans.is_empty());
+        for (took, why) in spans.iter() {
+            assert_eq!(*took, std::time::Duration::from_secs(3), "{why}");
+            assert!(why.contains("connect timed out"), "{why}");
+        }
+    }
+
+    fn trusted(db: &Db, peer: &Identity) {
+        db.upsert_pairing(&Pairing {
+            peer_device_id: peer.device_id(),
+            state: "trusted".into(),
+            paired_at: 0,
+            verify_key: peer.public().ed25519,
+            static_dh_pub: peer.public().x25519,
+            label: None,
+        })
+        .unwrap();
+    }
+
+    fn found(addr: SocketAddr, id: [u8; 16]) -> DeviceInfo {
+        DeviceInfo {
+            device_id: id,
+            name: "peer".into(),
+            addr,
+            paired: true,
+        }
+    }
+
+    /// A responder that accepts `n` connections and runs the real receive
+    /// handshake with `secret`. It reports each result: a manifest or an error.
+    fn responder(
+        listener: tokio::net::TcpListener,
+        secret: [u8; 32],
+        initiator: [u8; 32],
+        n: usize,
+    ) -> tokio::task::JoinHandle<Vec<Result<Manifest>>> {
+        tokio::spawn(async move {
+            let out = tempfile::tempdir().unwrap();
+            let mut results = Vec::new();
+            for _ in 0..n {
+                let Ok((mut conn, _)) = tcp::accept(&listener).await else {
+                    break;
+                };
+                results.push(
+                    recv_secure_transfer(
+                        &mut conn,
+                        &secret,
+                        &initiator,
+                        None,
+                        out.path(),
+                        None,
+                        |_, _, _, _, _| {},
+                        |_| {},
+                    )
+                    .await,
+                );
+            }
+            results
+        })
+    }
+
+    // Spec section 15: a dial to a dead address fails, and the next dial
+    // reads the device map again. A peer picks a new port at each launch.
+    #[tokio::test]
+    async fn a_stale_address_is_replaced_by_the_fresh_discovery_address_on_the_next_dial() {
+        let me = Arc::new(Identity::generate().unwrap());
+        let peer = Identity::generate().unwrap();
+        let db = Arc::new(Db::open_in_memory().unwrap());
+        db.migrate().unwrap();
+        trusted(&db, &peer);
+        // A port that nothing listens on.
+        let (dead, stale) = tcp::bind("127.0.0.1:0".parse().unwrap()).await.unwrap();
+        drop(dead);
+        let devices: SharedDevices = Arc::new(Mutex::new(HashMap::from([(
+            peer.device_id(),
+            found(stale, peer.device_id()),
+        )])));
+        let connect = tcp_connector(db.clone(), me.clone(), devices.clone());
+        assert!(
+            connect(peer.device_id()).await.is_err(),
+            "the stale port does not answer"
+        );
+
+        let (listener, fresh) = tcp::bind("127.0.0.1:0".parse().unwrap()).await.unwrap();
+        let server = responder(
+            listener,
+            peer.static_secret().to_bytes(),
+            me.public().x25519,
+            1,
+        );
+        devices
+            .lock()
+            .await
+            .insert(peer.device_id(), found(fresh, peer.device_id()));
+        let conn = connect(peer.device_id())
+            .await
+            .expect("the next dial uses the fresh address");
+        drop(conn);
+        let results = server.await.unwrap();
+        assert_eq!(results.len(), 1, "the fresh address got the dial");
+    }
+
+    // Security rule: the dial pins the stored static key. A listener with a
+    // different key fails the handshake, so no manifest leaves. A failed dial
+    // does not revoke the peer.
+    #[tokio::test]
+    async fn a_dial_to_a_wrong_key_address_fails_before_any_manifest_leaves() {
+        let me = Arc::new(Identity::generate().unwrap());
+        let peer = Identity::generate().unwrap();
+        let impostor = Identity::generate().unwrap();
+        let db = Arc::new(Db::open_in_memory().unwrap());
+        db.migrate().unwrap();
+        trusted(&db, &peer);
+        let (listener, addr) = tcp::bind("127.0.0.1:0".parse().unwrap()).await.unwrap();
+        let server = responder(
+            listener,
+            impostor.static_secret().to_bytes(),
+            me.public().x25519,
+            1,
+        );
+        let devices: SharedDevices = Arc::new(Mutex::new(HashMap::from([(
+            peer.device_id(),
+            found(addr, peer.device_id()),
+        )])));
+        let sessions: SharedSessions = Arc::new(Mutex::new(SessionRegistry::new(
+            std::time::Duration::from_secs(30),
+            tcp_connector(db.clone(), me.clone(), devices),
+        )));
+        let manifest = Manifest::text("must not leave");
+        let sent = send_secure_with(
+            &sessions,
+            peer.device_id(),
+            &manifest,
+            &[],
+            &broadcast::channel(8).0,
+            &db,
+            None,
+        )
+        .await;
+        assert!(sent.is_err(), "the handshake must fail");
+        let results = tokio::time::timeout(std::time::Duration::from_secs(20), server)
+            .await
+            .expect("the responder ends")
+            .unwrap();
+        assert_eq!(results.len(), 1, "the impostor got the dial");
+        for r in &results {
+            assert!(r.is_err(), "no manifest reached the impostor: {r:?}");
+        }
+        assert_eq!(
+            db.get_pairing(&peer.device_id()).unwrap().unwrap().state,
+            "trusted",
+            "a failed dial must not revoke the peer"
+        );
+    }
+
+    // Spec section 2: the batch gap. With a 1 hour poll, only the wake at
+    // the end of a row can start the next row.
+    #[tokio::test]
+    async fn next_row_starts_when_the_previous_row_finishes() {
+        let db = Arc::new(Db::open_in_memory().unwrap());
+        db.migrate().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let staging = Arc::new(Staging::new(root.path().to_path_buf()));
+        let first =
+            crate::outbox::enqueue(&db, &staging, &[3u8; 16], &Manifest::text("first"), &[])
+                .unwrap();
+        let (sessions, _) = stub_peer_registry(true, 0);
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let worker = {
+            let db = db.clone();
+            let staging = staging.clone();
+            let gate = gate.clone();
+            OutboxWorker::spawn_with_policy(
+                db.clone(),
+                DrainPolicy {
+                    poll_interval: std::time::Duration::from_secs(3_600),
+                    ..DrainPolicy::default()
+                },
+                move |row, wake| {
+                    let ctx = DrainCtx {
+                        db: db.clone(),
+                        staging: staging.clone(),
+                        tx: broadcast::channel(64).0,
+                        sessions: sessions.clone(),
+                        wake,
+                        observability: Arc::new(Observability::default()),
+                        peer_versions: Arc::default(),
+                    };
+                    let gate = gate.clone();
+                    tokio::spawn(async move {
+                        if row.id == first {
+                            gate.notified().await;
+                        }
+                        drain_outbox_row(ctx, row).await;
+                    });
+                },
+            )
+        };
+        worker.wake(DrainTrigger::ManualRetry);
+        let state = |id: &[u8; 16]| db.get_outbox(id).unwrap().unwrap().state;
+        for _ in 0..500 {
+            if state(&first) == "sending" {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(state(&first), "sending", "the first row is in flight");
+        // The second row is due now, but nothing wakes the worker for it.
+        let second =
+            crate::outbox::enqueue(&db, &staging, &[4u8; 16], &Manifest::text("second"), &[])
+                .unwrap();
+        gate.notify_one();
+        for _ in 0..500 {
+            if state(&second) == "done" {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(state(&first), "done");
+        assert_eq!(
+            state(&second),
+            "done",
+            "the end of the first row starts the second row"
+        );
+        worker.shutdown();
+    }
+
+    #[tokio::test]
+    async fn no_wake_when_a_row_fails() {
+        let db = Arc::new(Db::open_in_memory().unwrap());
+        db.migrate().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let staging = Arc::new(Staging::new(root.path().to_path_buf()));
+        let id = enqueued_file(&db, &staging);
+        assert!(db.mark_outbox_sending(&id).unwrap());
+        let row = db.get_outbox(&id).unwrap().unwrap();
+        let (wake_tx, mut wake_rx) = mpsc::channel::<DrainTrigger>(8);
+        drain_outbox_row(
+            DrainCtx {
+                db: db.clone(),
+                staging: staging.clone(),
+                tx: broadcast::channel(64).0,
+                sessions: refusing_registry(),
+                wake: wake_tx.downgrade(),
+                observability: Arc::new(Observability::default()),
+                peer_versions: Arc::default(),
+            },
+            row,
+        )
+        .await;
+        assert_eq!(db.get_outbox(&id).unwrap().unwrap().state, "pending");
+        assert!(
+            wake_rx.try_recv().is_err(),
+            "a failed row must not wake the worker"
+        );
+
+        // Control: the same drain wakes the worker when the row ends in done.
+        let ok = enqueued_file(&db, &staging);
+        assert!(db.mark_outbox_sending(&ok).unwrap());
+        let row = db.get_outbox(&ok).unwrap().unwrap();
+        drain_outbox_row(
+            DrainCtx {
+                db: db.clone(),
+                staging: staging.clone(),
+                tx: broadcast::channel(64).0,
+                sessions: stub_peer_registry(true, 0).0,
+                wake: wake_tx.downgrade(),
+                observability: Arc::new(Observability::default()),
+                peer_versions: Arc::default(),
+            },
+            row,
+        )
+        .await;
+        assert_eq!(db.get_outbox(&ok).unwrap().unwrap().state, "done");
+        assert!(wake_rx.try_recv().is_ok(), "a done row wakes the worker");
     }
 }

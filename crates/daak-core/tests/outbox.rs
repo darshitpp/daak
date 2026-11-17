@@ -115,8 +115,8 @@ async fn an_offline_queued_item_auto_delivers_when_the_peer_comes_back() {
     // issues the same notify.
     a.note_peer(b_id, "b", b_addr).await;
 
-    // The wall clock here is the REAL retry backoff, not a sleep: the failed
-    // attempt above set next_attempt_at ~2s out (backoff_delay(1) = 2), and
+    // The wall clock here is the REAL retry wait, not a sleep: the failed
+    // attempt above set next_attempt_at 2 s or 3 s out (backoff_delay_with), and
     // a notify cannot claim a row that is not due yet. That is correct
     // production behaviour -- an unreachable peer must not be hammered -- so the
     // test waits it out rather than shortening the schedule to look fast.
@@ -394,4 +394,74 @@ fn enqueue_id_is_the_payload_id_so_cancel_and_retry_are_reachable() {
         db.get_outbox(&manifest.payload_id).unwrap().unwrap().state,
         "canceled"
     );
+}
+
+/// Spec section 2: battery saver does not change the retry wait. The row has
+/// 50 failed attempts, so an attempt-based schedule would wait 30 s. The peer
+/// has no address, so each drain fails at once. Both the wait and its start
+/// come from the same `now` in the settle, so the difference is exact.
+///
+/// Binds a socket on loopback, so it needs an unsandboxed run.
+#[tokio::test]
+async fn battery_saver_does_not_change_the_wait() {
+    use daak_core::engine::{Engine, EngineConfig};
+    use daak_core::store::pairings::Pairing;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    let db = Arc::new(Db::open_in_memory().unwrap());
+    db.migrate().unwrap();
+    let peer = [5u8; 16];
+    db.upsert_pairing(&Pairing {
+        peer_device_id: peer,
+        state: "trusted".into(),
+        paired_at: 0,
+        verify_key: [1u8; 32],
+        static_dh_pub: [2u8; 32],
+        label: None,
+    })
+    .unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let staging = Staging::new(root.path().to_path_buf());
+    let id =
+        daak_core::outbox::enqueue(&db, &staging, &peer, &Manifest::text("saver"), &[]).unwrap();
+    db.conn()
+        .execute("UPDATE outbox SET attempts = 50", [])
+        .unwrap();
+
+    let store = Arc::new(daak_core::crypto::secret_store::MemorySecretStore::default());
+    let identity = daak_core::crypto::identity::import_from_store(store.as_ref()).unwrap();
+    let engine = Engine::start(EngineConfig {
+        display_name: "saver".into(),
+        listen_addr: "127.0.0.1:0".parse().unwrap(),
+        out_dir: root.path().join("out"),
+        identity,
+        db: db.clone(),
+    })
+    .await
+    .unwrap();
+    engine.set_battery_saver(true);
+    engine.background_wake();
+
+    let mut settled = None;
+    for _ in 0..200 {
+        let row = db.get_outbox(&id).unwrap().unwrap();
+        if row.state == "pending" && row.attempts > 50 {
+            settled = Some(row);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let row = settled.expect("the drain settles one failed attempt");
+    let wait = row.next_attempt_at - row.updated_at;
+    assert!(
+        wait == 2 || wait == 3,
+        "battery saver must keep the 2 s wait, got {wait} s"
+    );
+    assert_eq!(
+        db.get_transfer(&id).unwrap().unwrap().state,
+        "paused",
+        "the row still retries"
+    );
+    engine.shutdown().await.unwrap();
 }

@@ -19,34 +19,14 @@ pub struct OutboxRow {
 /// `wake_outbox_for_peer` makes that row due.
 pub const WAKE_MIN_IDLE_SECS: i64 = 30;
 
-/// The retry wait in seconds, with a 10-minute cap. The jitter is
-/// caller-supplied seconds.
-pub fn backoff_delay(attempts: u32, jitter: u64) -> i64 {
-    backoff_delay_with(attempts, jitter, 600)
-}
+/// Every retry waits this time in seconds before the jitter (spec section 2).
+pub(crate) const RETRY_WAIT_SECS: i64 = 2;
 
-/// The same schedule as `backoff_delay`, with a caller-supplied cap in
-/// seconds. The drain uses a higher cap when the device is in battery-saver
-/// mode. `backoff_delay(attempts, jitter)` is exactly
-/// `backoff_delay_with(attempts, jitter, 600)`.
-///
-/// `attempts` is the number of the failed attempt, from 1. The jitter adds at
-/// most half of the step, so a 2 s step never waits more than 3 s.
-pub fn backoff_delay_with(attempts: u32, jitter: u64, cap_secs: i64) -> i64 {
-    // The user schedule: fast first, then slower. 100 attempts take about 37
-    // minutes of waiting, plus the dial time.
-    let step: i64 = match attempts {
-        0..=5 => 2,
-        6..=10 => 3,
-        11..=15 => 5,
-        16..=20 => 10,
-        21..=39 => 15,
-        _ => 30,
-    };
-    // Bound the jitter before the cast. A u64 above i64::MAX casts to a
-    // negative value.
-    let jitter = jitter.min(step as u64 / 2) as i64;
-    (step + jitter).min(cap_secs)
+/// The retry wait in seconds: 2 s plus a jitter of 0 s or 1 s. The jitter is
+/// a caller-supplied random value. The attempt count does not change the wait.
+/// Battery saver does not change it either.
+pub fn backoff_delay_with(jitter: u64) -> i64 {
+    RETRY_WAIT_SECS + (jitter % 2) as i64
 }
 
 /// Shared by `enqueue_outbox` and the atomic two-table enqueue, so both write
@@ -290,33 +270,13 @@ impl Db {
         Ok(n > 0)
     }
 
-    /// Back off for another attempt. True only for the caller that actually
+    /// Wait for another attempt. True only for the caller that actually
     /// moved the row; see `mark_outbox_awaiting_ack`.
     pub fn mark_outbox_failed(&self, id: &[u8; 16], now: i64, jitter: u64) -> Result<bool> {
-        self.mark_outbox_failed_capped(id, now, jitter, 600)
-    }
-
-    /// `mark_outbox_failed` with a caller-supplied backoff cap. Battery-saver
-    /// mode raises the cap so a retry battery drain is lower.
-    pub fn mark_outbox_failed_capped(
-        &self,
-        id: &[u8; 16],
-        now: i64,
-        jitter: u64,
-        cap_secs: i64,
-    ) -> Result<bool> {
-        let conn = self.conn();
-        let attempts: u32 = conn
-            .query_row(
-                "SELECT attempts FROM outbox WHERE id = ?1",
-                rusqlite::params![&id[..]],
-                |r| r.get::<_, i64>(0),
-            )
-            .map(|v| v as u32)?;
-        let next = now + backoff_delay_with(attempts + 1, jitter, cap_secs);
+        let next = now + backoff_delay_with(jitter);
         // Guards the "sending -> failed" edge: a settle from a drain that lost
         // the claim (row since canceled or re-armed) must not re-pend the row.
-        let n = conn.execute(
+        let n = self.conn().execute(
             "UPDATE outbox SET state = 'pending', attempts = attempts + 1, next_attempt_at = ?2, updated_at = ?3
              WHERE id = ?1 AND state = 'sending'",
             rusqlite::params![&id[..], next, now],
@@ -452,7 +412,7 @@ mod tests {
     }
 
     #[test]
-    fn due_outbox_respects_next_attempt_and_backoff_is_monotonic() {
+    fn due_outbox_respects_next_attempt() {
         let db = Db::open_in_memory().unwrap();
         db.migrate().unwrap();
         db.enqueue_outbox(&row()).unwrap();
@@ -462,8 +422,8 @@ mod tests {
             "newly queued is immediately due"
         );
 
-        // First failure at now=100: backoff_delay(attempts+1 = 1, 0) = 2,
-        // so next_attempt_at = 102.
+        // First failure at now=100: backoff_delay_with(0) = 2, so
+        // next_attempt_at = 102.
         assert!(db.mark_outbox_sending(&[1u8; 16]).unwrap());
         db.mark_outbox_failed(&[1u8; 16], 100, 0).unwrap();
         assert_eq!(
@@ -478,51 +438,28 @@ mod tests {
             "due once backoff elapses"
         );
         assert_eq!(db.due_outbox(999).unwrap().len(), 1);
-
-        assert!(backoff_delay(1, 0) <= backoff_delay(2, 0));
-        assert!(backoff_delay(9, 0) <= 600, "backoff must cap at 10 minutes");
     }
 
+    // Spec section 2: every retry waits 2 s plus a jitter of 0 s or 1 s. The
+    // attempt count does not change the wait. A huge jitter must not overflow.
     #[test]
-    fn the_wait_follows_the_table() {
-        let table = [
-            (1, 2),
-            (5, 2),
-            (6, 3),
-            (10, 3),
-            (11, 5),
-            (15, 5),
-            (16, 10),
-            (20, 10),
-            (21, 15),
-            (39, 15),
-            (40, 30),
-            (100, 30),
-        ];
-        for (n, want) in table {
-            assert_eq!(backoff_delay_with(n, 0, 600), want, "attempt {n}");
+    fn wait_is_two_seconds_for_every_attempt() {
+        assert_eq!(RETRY_WAIT_SECS, 2);
+        assert_eq!(backoff_delay_with(0), 2);
+        assert_eq!(backoff_delay_with(1), 3);
+        assert_eq!(backoff_delay_with(2), 2);
+        assert_eq!(backoff_delay_with(u64::MAX), 3);
+        assert_eq!(backoff_delay_with(1 << 63), 2);
+        let db = Db::open_in_memory().unwrap();
+        db.migrate().unwrap();
+        db.enqueue_outbox(&row()).unwrap();
+        for attempt in 1..=120u32 {
+            assert!(db.mark_outbox_sending(&[1u8; 16]).unwrap());
+            assert!(db.mark_outbox_failed(&[1u8; 16], 1_000, u64::MAX).unwrap());
+            let r = db.get_outbox(&[1u8; 16]).unwrap().unwrap();
+            assert_eq!(r.attempts, attempt);
+            assert_eq!(r.next_attempt_at, 1_003, "attempt {attempt}");
         }
-    }
-
-    #[test]
-    fn the_jitter_is_at_most_half_of_the_step() {
-        assert_eq!(backoff_delay_with(1, 5, 600), 3);
-        assert_eq!(backoff_delay_with(1, 1, 600), 3);
-        assert_eq!(backoff_delay_with(40, 5, 600), 35);
-        assert_eq!(backoff_delay_with(40, 100, 600), 45);
-    }
-
-    #[test]
-    fn a_huge_jitter_does_not_make_the_wait_negative_or_shorter_than_the_step() {
-        // u64::MAX cast to i64 is -1. The bound must apply before the cast.
-        assert_eq!(backoff_delay_with(1, u64::MAX, 600), 3);
-        assert_eq!(backoff_delay_with(40, u64::MAX, 600), 45);
-        assert_eq!(backoff_delay_with(40, 1 << 63, 600), 45);
-    }
-
-    #[test]
-    fn the_cap_still_applies() {
-        assert_eq!(backoff_delay_with(40, 0, 20), 20);
     }
 
     #[test]

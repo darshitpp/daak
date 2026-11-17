@@ -128,12 +128,11 @@ pub enum DrainTrigger {
     PlatformWake,
 }
 
-/// How often the drain polls and how far its backoff grows. Battery-saver mode
-/// slows the poll and raises the cap without touching the stored values.
+/// How often the drain polls. Battery-saver mode slows the poll without
+/// touching the stored value. It does not change the retry wait.
 #[derive(Debug, Clone, Copy)]
 pub struct DrainPolicy {
     pub poll_interval: Duration,
-    pub max_backoff_secs: i64,
     pub jitter_secs: u64,
     pub battery_saver: bool,
 }
@@ -142,7 +141,6 @@ impl Default for DrainPolicy {
     fn default() -> Self {
         Self {
             poll_interval: Duration::from_secs(1),
-            max_backoff_secs: 600,
             jitter_secs: 5,
             battery_saver: false,
         }
@@ -159,16 +157,6 @@ impl DrainPolicy {
             self.poll_interval
         }
     }
-
-    /// The backoff cap the drain actually uses. Battery-saver mode raises the
-    /// cap to at most 30 minutes.
-    pub fn effective_max_backoff_secs(&self) -> i64 {
-        if self.battery_saver {
-            (self.max_backoff_secs * 3).min(1_800)
-        } else {
-            self.max_backoff_secs
-        }
-    }
 }
 
 pub struct OutboxWorker {
@@ -180,15 +168,20 @@ pub struct OutboxWorker {
 impl OutboxWorker {
     /// Default-policy shim, kept so every existing call site compiles unchanged.
     pub fn spawn(db: Arc<Db>, drain: impl Fn(OutboxRow) + Send + 'static) -> Self {
-        Self::spawn_with_policy(db, DrainPolicy::default(), drain)
+        Self::spawn_with_policy(db, DrainPolicy::default(), move |row, _| drain(row))
     }
 
+    /// The drain gets a weak handle to the worker channel with each row. The
+    /// drain wakes the worker when the row ends in `done`, so the next due row
+    /// starts at once and not at the next poll. The handle is weak, so a drain
+    /// task does not keep the worker alive after the engine drops it.
     pub fn spawn_with_policy(
         db: Arc<Db>,
         policy: DrainPolicy,
-        drain: impl Fn(OutboxRow) + Send + 'static,
+        drain: impl Fn(OutboxRow, mpsc::WeakSender<DrainTrigger>) + Send + 'static,
     ) -> Self {
         let (tx, mut rx) = mpsc::channel::<DrainTrigger>(64);
+        let waker = tx.downgrade();
         let poll = policy.effective_poll_interval();
         let task = tokio::spawn(async move {
             let mut tick = tokio::time::interval(poll);
@@ -217,7 +210,7 @@ impl OutboxWorker {
                         // Only the caller that won the pending->sending claim drains
                         // it, so two concurrent workers cannot deliver a row twice.
                         if db.mark_outbox_sending(&row.id).unwrap_or(false) {
-                            drain(row);
+                            drain(row, waker.clone());
                         }
                     }
                 }
@@ -532,25 +525,14 @@ mod tests {
 #[cfg(test)]
 mod policy_tests {
     use super::*;
-    use crate::store::outbox::backoff_delay;
 
     #[test]
-    fn battery_saver_slows_polling_and_raises_the_cap() {
+    fn battery_saver_slows_polling() {
         let normal = DrainPolicy::default();
         let saver = DrainPolicy {
             battery_saver: true,
             ..DrainPolicy::default()
         };
         assert!(saver.effective_poll_interval() > normal.effective_poll_interval());
-        assert!(saver.effective_max_backoff_secs() > normal.effective_max_backoff_secs());
-        assert!(
-            backoff_delay_with(9, 0, saver.effective_max_backoff_secs())
-                <= saver.effective_max_backoff_secs()
-        );
-    }
-
-    #[test]
-    fn default_cap_matches_phase_three_backoff() {
-        assert_eq!(backoff_delay_with(3, 0, 600), backoff_delay(3, 0));
     }
 }
