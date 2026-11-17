@@ -1002,6 +1002,60 @@ describe('ThreadScreen folders', () => {
   });
 });
 
+// Task 8: one send of more than 3 loose files shows one pill.
+describe('ThreadScreen pill', () => {
+  afterEach(async () => { await settle(0); });
+
+  const PILL = 'ab'.repeat(16);
+  const file = (i: number, p: Partial<Parameters<typeof threadItem>[0]> = {}) =>
+    threadItem({ transferId: PILL, itemIndex: i, type: 'file', text: null, name: `f${i}.jpg`, size: 1024, destPath: `/d/f${i}.jpg`, ...p });
+  const files = (n: number, p: Partial<Parameters<typeof threadItem>[0]> = {}) => Array.from({ length: n }, (_, i) => file(i, p));
+
+  it('a new item does not change the open state', async () => {
+    const engine = fakeEngine([peer]);
+    const busy = { state: 'receiving' as const, transferState: 'active' };
+    const spy = jest.spyOn(engine, 'listThread').mockResolvedValue(threadPage(files(4, busy)));
+    mount(engine);
+    const pill = await screen.findByTestId(`bubble-pill-${PILL}`);
+    expect(within(pill).getByText('4 items · 4.0 KB')).toBeTruthy();
+    // The pill starts collapsed.
+    expect(screen.queryByTestId(`bubble-${PILL}:0`)).toBeNull();
+    // A new item of a receive does not open the pill.
+    spy.mockResolvedValue(threadPage(files(5, busy)));
+    emit(engine, { type: 'transfer.item', transferId: PILL, itemIndex: 4, state: 'receiving' });
+    expect(await screen.findByText('5 items · 5.0 KB')).toBeTruthy();
+    expect(screen.queryByTestId(`bubble-${PILL}:0`)).toBeNull();
+    // A tap opens it. The items show as plain item bubbles.
+    fireEvent.press(screen.getByLabelText(/^5 items/));
+    for (let i = 0; i < 5; i += 1) expect(screen.getByTestId(`bubble-${PILL}:${i}`)).toBeTruthy();
+    // A new item does not close it.
+    spy.mockResolvedValue(threadPage(files(6, busy)));
+    emit(engine, { type: 'transfer.item', transferId: PILL, itemIndex: 5, state: 'receiving' });
+    expect(await screen.findByTestId(`bubble-${PILL}:5`)).toBeTruthy();
+    expect(screen.getByTestId(`bubble-${PILL}:0`)).toBeTruthy();
+    // A second tap closes it.
+    fireEvent.press(screen.getByLabelText(/^6 items/));
+    expect(screen.queryByTestId(`bubble-${PILL}:0`)).toBeNull();
+  });
+
+  it('a batch and a folder keep their rows', async () => {
+    const engine = fakeEngine([peer]);
+    const FOLDER = 'ef'.repeat(16);
+    const kids = ['a', 'b', 'c', 'd', 'e'].map((n, i) => threadItem({
+      transferId: FOLDER, itemIndex: i, type: 'file', text: null, name: n, size: 1000, destPath: `/d/album/${n}`,
+      group: { name: 'album', rel: n, files: 5, bytes: 5000 },
+    }));
+    jest.spyOn(engine, 'listThread').mockResolvedValue(threadPage([...kids, ...files(4)]));
+    const status: BatchRowStatus = { share: 'cc'.repeat(16), batch: 2, of: 5, paused: false, remaining: 30, bytesDone: 50, bytesTotal: 200 };
+    const batch = { status: () => status, retry: async () => {}, stop: async () => {}, subscribe: () => () => {} };
+    mount(engine, { batch });
+    expect(await screen.findByTestId(`bubble-folder-${FOLDER}:album`)).toBeTruthy();
+    expect(screen.getByTestId('batch-row')).toBeTruthy();
+    expect(screen.getByTestId(`bubble-pill-${PILL}`)).toBeTruthy();
+    expect(screen.queryByTestId(`bubble-pill-${FOLDER}`)).toBeNull();
+  });
+});
+
 // Task 9, frames F3 and F4: stage a folder in the composer.
 describe('ThreadScreen folder staging', () => {
   afterEach(async () => { await settle(0); });
@@ -1578,6 +1632,8 @@ describe('ThreadScreen progress in the bubbles', () => {
     }));
     jest.spyOn(engine, 'listThread').mockResolvedValue(threadPage(items));
     mount(engine);
+    // Task 8: 40 loose files of one send are one pill. Open it to see the files.
+    fireEvent.press(within(await screen.findByTestId(`bubble-pill-${TID}`)).getByLabelText(/^40 items/));
     await screen.findByText('g39.bin');
     expect(screen.getAllByTestId('thread-stop-' + TID)).toHaveLength(1);
   });
@@ -1718,6 +1774,8 @@ describe('ThreadScreen progress in the bubbles', () => {
     const spy = jest.spyOn(progressModule, 'itemPercents');
     try {
       mount(engine);
+      // Task 8: 50 loose files of one send are one pill. Open it to see the files.
+      fireEvent.press(within(await screen.findByTestId(`bubble-pill-${TID}`)).getByLabelText(/^50 items/));
       await screen.findByText('h49.bin');
       progress(engine, 10 * MIB, 50 * MIB);
       await waitFor(() => expect(nowOf(9)).toBe(100));

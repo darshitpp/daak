@@ -14,7 +14,7 @@ import {
 import type { DaakEvent, DeviceInfo, ThreadItem, TransferSummary } from '@daak/core';
 import { useEngine } from '../EngineContext';
 import { Bubble, bubbleKind } from '../components/Bubble';
-import { FolderBubble } from '../components/FolderBubble';
+import { FolderBubble, PillBubble } from '../components/FolderBubble';
 import { FolderSheet } from '../components/FolderSheet';
 import { Sheet } from '../components/Sheet';
 import { useToast } from '../components/Toast';
@@ -26,7 +26,7 @@ import { useTransferSpeed } from '../state/speed';
 import { deviceStatus, useDevice, useDevicesLoad } from '../state/store';
 import { itemPercents } from '../state/progress';
 import { EMPTY_THREAD, itemKey, mergeThread, prependOlder, type ThreadView } from './thread-merge';
-import { folderPlaces, groupThread, savedLine, type FolderRow } from './thread-groups';
+import { folderPlaces, groupThread, rowKey, rowTransferId, savedLine, type FolderRow, type PillRow, type Row } from './thread-groups';
 
 const PAGE = 50;
 // More staged files than this fold into one summary chip. The composer must keep a fixed height.
@@ -227,6 +227,37 @@ function percentsOf(items: ThreadItem[], bytesDone: number, finished: boolean): 
   return (i) => map.get(i.itemIndex);
 }
 
+/** The engine cut the item list of the send of this row. A folder sheet says it itself. */
+function rowIsCut(r: Row): boolean {
+  switch (r.kind) {
+    case 'item':
+      return r.item.truncated === true;
+    case 'pill':
+      return r.items.some((i) => i.truncated === true);
+    case 'folder':
+      return false;
+    default: {
+      const unknown: never = r;
+      return unknown;
+    }
+  }
+}
+
+/** The row can show the Stop sending control of a running send. */
+function canStopRow(r: Row): boolean {
+  switch (r.kind) {
+    case 'folder':
+    case 'pill':
+      return r.direction === 'out' && r.state === 'sending';
+    case 'item':
+      return r.item.direction === 'out' && bubbleKind(r.item) === 'file';
+    default: {
+      const unknown: never = r;
+      return unknown;
+    }
+  }
+}
+
 /**
  * The speed of one transfer that has progress. It is a component, so the
  * speed hook runs once for each transfer and never in a loop. The children
@@ -331,6 +362,9 @@ export function ThreadScreen({
   const [reviewing, setReviewing] = useState(false);
   const [sizes, setSizes] = useState<Record<string, number | null>>({});
   const [folderKey, setFolderKey] = useState<string | null>(null);
+  // The open pills (`PillRow.key`) for this screen session. A pill starts
+  // closed. Only a tap changes it: a new item or a receive does not.
+  const [openPills, setOpenPills] = useState<ReadonlySet<string>>(() => new Set());
   // The staged folders: path to file count and size.
   const [folders, setFolders] = useState<Record<string, { files: number; bytes: number }>>({});
   const [menuOpen, setMenuOpen] = useState(false);
@@ -934,8 +968,7 @@ export function ThreadScreen({
     if (list) list.push(it);
     else byTransfer.set(it.transferId, [it]);
   }
-  const rowTid = (r: (typeof rows)[number]): string => (r.kind === 'folder' ? r.transferId : r.item.transferId);
-  const rowKey = (r: (typeof rows)[number]): string => (r.kind === 'folder' ? `folder:${r.key}` : itemKey(r.item));
+  const rowTid = rowTransferId;
   const isRunning = (tid: string): boolean => byTransfer.get(tid)?.[0]?.transferState === 'active';
   // A transfer that ran in this session keeps its fill after it ends, so the
   // fill fades out. A transfer from an earlier session has no fill.
@@ -960,50 +993,47 @@ export function ThreadScreen({
   for (const r of rows) {
     const tid = rowTid(r);
     if (stopRow.has(tid) || !isRunning(tid)) continue;
-    const can = r.kind === 'folder'
-      ? r.direction === 'out' && r.state === 'sending'
-      : r.item.direction === 'out' && bubbleKind(r.item) === 'file';
-    if (can) stopRow.set(tid, rowKey(r));
+    if (canStopRow(r)) stopRow.set(tid, rowKey(r));
   }
   // Consecutive rows of one transfer share one speed hook.
-  const runs: { tid: string; rows: { row: (typeof rows)[number]; idx: number }[] }[] = [];
+  const runs: { tid: string; rows: { row: Row; idx: number }[] }[] = [];
   rows.forEach((row, idx) => {
     const last = runs[runs.length - 1];
     if (last && last.tid === rowTid(row)) last.rows.push({ row, idx });
     else runs.push({ tid: rowTid(row), rows: [{ row, idx }] });
   });
 
-  const renderRow = (row: (typeof rows)[number], idx: number, speedText: string | null) => {
-    const tid = rowTid(row);
-    const lv = live.get(tid);
-    const pct = lv?.percentOf;
-    const onStopRunning = stopRow.get(tid) === rowKey(row) ? () => setStopFor(tid) : undefined;
-    if (row.kind === 'folder') {
-      // The folder shows the speed while one of its files fills.
-      const folderMeta = speedText !== null && row.children.some((c) => itemKey(c) === lv?.filling) ? speedText : undefined;
-      return (
-        <FolderBubble
-          key={`folder:${row.key}`}
-          row={row}
-          savedLine={savedLine(placesOf(row), library, saveFolder)}
-          onOpen={(r) => { Keyboard.dismiss(); setFolderKey(r.key); }}
-          percentOf={pct}
-          onStopRunning={onStopRunning}
-          meta={folderMeta}
-        />
-      );
-    }
-    const it = row.item;
+  const togglePill = (r: PillRow) => {
+    Keyboard.dismiss();
+    setOpenPills((prev) => {
+      const next = new Set(prev);
+      if (!next.delete(r.key)) next.add(r.key);
+      return next;
+    });
+  };
+
+  // The engine cut the item list of this send. Say so once, after the last
+  // row of the send. A folder sheet says it for its own files.
+  const cutNote = (row: Row, idx: number) => {
+    const cut = rowIsCut(row);
     const next = rows[idx + 1];
-    const p = pct?.(it);
+    return cut && (next === undefined || rowTid(next) !== rowTid(row)) ? (
+      <Text style={ui.hint}>Some items of this send are not shown.</Text>
+    ) : null;
+  };
+
+  const renderItem = (it: ThreadItem, speedText: string | null, onStopRunning: (() => void) | undefined) => {
+    const tid = it.transferId;
+    const lv = live.get(tid);
+    const p = lv?.percentOf(it);
     // The meta line shows only while the transfer runs. The speed shows only
     // on the file that fills now, after the warm-up of the speed hook.
     const meta = p === undefined || !isRunning(tid) || bubbleKind(it) !== 'file' ? undefined
       : speedText !== null && lv?.filling === itemKey(it) ? `${p}% · ${speedText}`
       : `${p}%`;
     return (
-    <React.Fragment key={itemKey(it)}>
     <Bubble
+      key={itemKey(it)}
       item={it}
       progress={p}
       meta={meta}
@@ -1036,13 +1066,54 @@ export function ThreadScreen({
       onRetry={(i) => void retry(i.transferId)}
       onStop={(i) => void stopWaiting(i.transferId)}
     />
-    {/* The engine cut the item list of this send. Say so once, after its
-        last kept item. A folder sheet says it for its own files. */}
-    {it.truncated === true && (next?.kind === 'folder' ? next.transferId : next?.item.transferId) !== it.transferId ? (
-      <Text style={ui.hint}>Some items of this send are not shown.</Text>
-    ) : null}
-    </React.Fragment>
     );
+  };
+
+  const renderRow = (row: Row, idx: number, speedText: string | null) => {
+    const tid = rowTid(row);
+    const lv = live.get(tid);
+    const pct = lv?.percentOf;
+    const onStopRunning = stopRow.get(tid) === rowKey(row) ? () => setStopFor(tid) : undefined;
+    switch (row.kind) {
+      case 'folder': {
+        // The folder shows the speed while one of its files fills.
+        const folderMeta = speedText !== null && row.children.some((c) => itemKey(c) === lv?.filling) ? speedText : undefined;
+        return (
+          <FolderBubble
+            key={rowKey(row)}
+            row={row}
+            savedLine={savedLine(placesOf(row), library, saveFolder)}
+            onOpen={(r) => { Keyboard.dismiss(); setFolderKey(r.key); }}
+            percentOf={pct}
+            onStopRunning={onStopRunning}
+            meta={folderMeta}
+          />
+        );
+      }
+      case 'pill': {
+        const open = openPills.has(row.key);
+        // The pill shows the speed while one of its files fills.
+        const pillMeta = speedText !== null && row.items.some((c) => itemKey(c) === lv?.filling) ? speedText : undefined;
+        return (
+          <React.Fragment key={rowKey(row)}>
+            <PillBubble row={row} open={open} onToggle={togglePill} percentOf={pct} onStopRunning={onStopRunning} meta={pillMeta} />
+            {open ? row.items.map((it) => renderItem(it, speedText, undefined)) : null}
+            {cutNote(row, idx)}
+          </React.Fragment>
+        );
+      }
+      case 'item':
+        return (
+          <React.Fragment key={rowKey(row)}>
+            {renderItem(row.item, speedText, onStopRunning)}
+            {cutNote(row, idx)}
+          </React.Fragment>
+        );
+      default: {
+        const unknown: never = row;
+        return unknown;
+      }
+    }
   };
 
   return (
