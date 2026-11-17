@@ -495,14 +495,30 @@ export async function fileSizes(paths: string[]): Promise<(number | null)[]> {
   }
 }
 
+/** One file below a picked folder: the path relative to the folder, and the size. */
+export type FolderEntry = { path: string; size: number };
+/** The folder count and size. `list` is absent when an old native build gives none. */
+export type FolderStats = { files: number; bytes: number; list?: FolderEntry[] };
+
+/** A relative path with `/` separators: no leading `/`, and no empty, `.`, or `..` part. */
+const cleanEntry = (e: FolderEntry): boolean =>
+  typeof e?.path === 'string' &&
+  e.path.split('/').every((p) => p !== '' && p !== '.' && p !== '..') &&
+  typeof e.size === 'number' && Number.isFinite(e.size) && e.size >= 0;
+
 /**
- * The file count and total bytes of a folder tree. Resolves `null` when the
- * native call rejects or is absent, so the review sheet shows a name and no
- * total instead of an error.
+ * The file count, the total bytes, and the file list of a folder tree.
+ * Resolves `null` when the native call rejects or is absent, so the review
+ * sheet shows a name and no total instead of an error. A list entry that is
+ * not a clean relative path is dropped.
  */
-export async function folderStats(path: string): Promise<{ files: number; bytes: number } | null> {
+export async function folderStats(path: string): Promise<FolderStats | null> {
   try {
-    return (await NativeDaakFsPaths.folderStats?.(path)) ?? null;
+    const got = await NativeDaakFsPaths.folderStats?.(path);
+    if (!got) return null;
+    const stats: FolderStats = { files: got.files, bytes: got.bytes };
+    if (Array.isArray(got.list)) stats.list = got.list.filter(cleanEntry);
+    return stats;
   } catch {
     return null;
   }

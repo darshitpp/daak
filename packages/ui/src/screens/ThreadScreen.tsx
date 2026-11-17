@@ -32,7 +32,7 @@ import { EMPTY_THREAD, itemKey, mergeThread, prependOlder, type ThreadView } fro
 import { folderPlaces, groupThread, rowKey, rowTransferId, savedLine, type FolderRow, type PillRow, type Row } from './thread-groups';
 
 /** A staged folder. With `list` (paths below the folder) the review sheet shows its tree. */
-type StagedFolder = { files: number; bytes: number; list?: { path: string; size: number }[] };
+export type StagedFolder = { files: number; bytes: number; list?: { path: string; size: number }[] };
 
 const PAGE = 50;
 // More staged files than this fold into one summary chip. The composer must keep a fixed height.
@@ -377,6 +377,8 @@ export function ThreadScreen({
   const [openPills, setOpenPills] = useState<ReadonlySet<string>>(() => new Set());
   // The staged folders: path to file count and size.
   const [folders, setFolders] = useState<Record<string, StagedFolder>>({});
+  // The listed folder whose tree the review sheet shows. null = the first one. '' = none.
+  const [reviewOpen, setReviewOpen] = useState<string | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [preparing, setPreparing] = useState(false);
   const [pickError, setPickError] = useState<string | null>(null);
@@ -610,6 +612,10 @@ export function ThreadScreen({
   const staged = Object.keys(folders).some((p) => files.includes(p))
     ? plural(files.length, 'item', 'items')
     : plural(files.length, 'file', 'files');
+
+  // The staged folders with a file list, and the one whose tree the review sheet shows.
+  const listed = files.filter((p) => folders[p]?.list !== undefined);
+  const openPath = reviewOpen === '' ? '' : reviewOpen !== null && listed.includes(reviewOpen) ? reviewOpen : listed[0];
 
   // Marks each path that is a folder. A path that is not a folder gets no entry.
   const measure = async (paths: string[]) => {
@@ -1390,7 +1396,8 @@ export function ThreadScreen({
             ))}
           </View>
         </ScrollView>
-        {/* A folder with a file list shows its tree. The tree is a virtual list, so it stays outside the ScrollView. */}
+        {/* A folder with a file list shows its tree. The tree is a virtual list, so it stays outside the ScrollView.
+            With 2 or more listed folders, one tree shows at a time, so the trees together keep one height. */}
         {files.map((p) => {
           const f = folders[p];
           if (f?.list === undefined) return null;
@@ -1404,6 +1411,8 @@ export function ThreadScreen({
               root={p}
               thumb={thumb}
               maxHeight={Math.min(320, windowHeight * 0.4)}
+              open={listed.length < 2 || openPath === p}
+              onToggle={listed.length > 1 ? () => setReviewOpen(openPath === p ? '' : p) : undefined}
               action={<Btn label="Remove" accessibilityLabel={`Remove ${base(p)}`} size="sm" variant="quiet" testID={`review-remove-${base(p)}`} onPress={() => remove(p)} />}
             />
           );

@@ -4,6 +4,7 @@ import type { ThreadItem } from '@daak/core';
 import { colors, ui } from '../theme';
 import { humanBytes } from '../screens/quarantine-facts';
 import { Sheet } from './Sheet';
+import { cleanName } from './clean-name';
 
 /** The host decoder. It resolves a thumbnail path, or null for a failed decode. */
 export type MakeThumbnail = (path: string) => Promise<string | null>;
@@ -95,7 +96,8 @@ export function Preview({ item, visible, thumb }: { item: ThreadItem; visible: b
 
   // A result for another path, or for an item that is now held, does not show.
   const uri = got !== null && path !== null && got.path === path ? got.uri : null;
-  const name = item.name ?? 'file';
+  // A peer sends the name, so the title and the label show the cleaned name.
+  const name = cleanName(item.name ?? 'file') || 'file';
   const video = previewKind(item.name) === 'video';
   const face = (big: boolean) =>
     uri !== null ? (

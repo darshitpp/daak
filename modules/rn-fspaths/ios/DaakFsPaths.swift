@@ -197,9 +197,11 @@ class DaakFsPaths: NSObject, UIDocumentPickerDelegate {
     }
   }
 
-  /// The file count and the byte count of the regular files below `path`.
-  /// Hidden files count. A symlink does not count. Resolves NSNull for a path
-  /// that is not a folder, or for a tree that has an unreadable part.
+  /// The file count, the byte count, and the file list of the regular files
+  /// below `path`. Hidden files count. A symlink does not count and is not
+  /// listed. The list holds the paths below the root (see `FolderList`),
+  /// sorted, at most `FolderList.limit`. Resolves NSNull for a path that is
+  /// not a folder, or for a tree that has an unreadable part.
   @objc func folderStats(_ path: String,
                          resolve: @escaping RCTPromiseResolveBlock,
                          reject: @escaping RCTPromiseRejectBlock) {
@@ -225,19 +227,21 @@ class DaakFsPaths: NSObject, UIDocumentPickerDelegate {
         resolve(NSNull())
         return
       }
-      var files = 0
-      var bytes = 0
+      let rootPath = root.resolvingSymlinksInPath().path
+      var listing = FolderListing()
       for case let url as URL in walker {
         guard let v = try? url.resourceValues(forKeys: Set(keys)),
-              v.isSymbolicLink != true, v.isRegularFile == true else { continue }
-        files += 1
-        bytes += v.fileSize ?? 0
+              v.isSymbolicLink != true, v.isRegularFile == true,
+              // A file that resolves outside the root does not count.
+              let rel = FolderList.listed(root: rootPath, url: url) else { continue }
+        listing.add(rel, v.fileSize ?? 0)
       }
       if unreadable {
         resolve(NSNull())
         return
       }
-      resolve(["files": files, "bytes": bytes])
+      let list = listing.entries().map { ["path": $0.path, "size": $0.size] as [String: Any] }
+      resolve(["files": listing.files, "bytes": listing.bytes, "list": list])
     }
   }
 
@@ -770,3 +774,59 @@ final class DaakPreviewSource: NSObject, QLPreviewControllerDataSource {
   }
 }
 
+/// The pure rules of the folderStats file list: the relative path, the root
+/// check, the sort, and the cap. The Android twin is `FolderList.kt`.
+enum FolderList {
+  /// FOLDER_LIST_LIMIT: the list holds at most this count of files. The file
+  /// count stays true.
+  static let limit = 2000
+
+  /// The path of `child` below `root`, with `/` separators and no leading `/`.
+  /// The compare is on UTF-8 bytes, so `albumX` is not below `album`. A part
+  /// that is empty, `.`, or `..` gives nil. A path not below `root` gives nil.
+  static func relPath(root: String, child: String) -> String? {
+    let prefix = Array((root.hasSuffix("/") ? root : root + "/").utf8)
+    let bytes = Array(child.utf8)
+    guard bytes.count > prefix.count, bytes.starts(with: prefix) else { return nil }
+    let rel = String(decoding: bytes[prefix.count...], as: UTF8.self)
+    let parts = rel.split(separator: "/", omittingEmptySubsequences: false)
+    guard !parts.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }) else { return nil }
+    return rel
+  }
+
+  /// The listed path of a file, or nil. `root` is the root after
+  /// `resolvingSymlinksInPath()`. The file goes through the same call, so a
+  /// file that resolves outside the root gives nil.
+  static func listed(root: String, url: URL) -> String? {
+    relPath(root: root, child: url.resolvingSymlinksInPath().path)
+  }
+}
+
+/// The count, the bytes, and the first `cap` paths in sorted order. The list
+/// is cut to `cap` each time it reaches 2 * `cap`, so the memory stays bounded.
+struct FolderListing {
+  let cap: Int
+  private(set) var files = 0
+  private(set) var bytes = 0
+  private var kept: [(path: String, size: Int)] = []
+
+  init(cap: Int = FolderList.limit) { self.cap = cap }
+
+  mutating func add(_ path: String, _ size: Int) {
+    files += 1
+    bytes += size
+    kept.append((path, size))
+    if kept.count >= 2 * cap { trim() }
+  }
+
+  /// The kept paths and sizes, sorted by path, at most `cap`.
+  mutating func entries() -> [(path: String, size: Int)] {
+    trim()
+    return kept
+  }
+
+  private mutating func trim() {
+    kept.sort { $0.path < $1.path }
+    if kept.count > cap { kept.removeLast(kept.count - cap) }
+  }
+}

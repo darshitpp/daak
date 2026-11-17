@@ -7,7 +7,7 @@ import { AppShell } from '../components/AppShell';
 import type { DeviceNoun } from '../components/ds';
 import type { PhotosHost } from '../components/PhotosAccessRow';
 import type { SettingsHost } from '../screens/settings/host';
-import type { BatchHost, MediaHost } from '../screens/ThreadScreen';
+import type { BatchHost, MediaHost, StagedFolder } from '../screens/ThreadScreen';
 import { EngineProvider } from '../EngineContext';
 import { ui } from '../theme';
 
@@ -61,7 +61,7 @@ export function Dashboard({ state, engine, peerDeviceId, onPickFiles, inboxActio
   /** The phone folder picker. It resolves the path of a copy, or null on Cancel. */
   onPickFolder?: () => Promise<string | null>;
   /** The file count and the size of a folder. Null for a path that is not a folder. */
-  folderStats?: (path: string) => Promise<{ files: number; bytes: number } | null>;
+  folderStats?: (path: string) => Promise<StagedFolder | null>;
   /** Deletes a copy that `onPickFolder` made. */
   discardPickedCopy?: (path: string) => Promise<void>;
   /** The label of the add button when there is no folder menu. macOS sets `Add files or folders`. */

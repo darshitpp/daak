@@ -201,8 +201,10 @@ class DaakFsPathsModule(reactContext: ReactApplicationContext) :
   }
 
   /**
-   * The file count and total bytes of a folder tree. Hidden files count. A
-   * symlink is skipped. Resolves null when the root is not a folder, the root
+   * The file count, the total bytes, and the file list of a folder tree.
+   * Hidden files count. A symlink is skipped and not listed. The list holds
+   * the paths below the root (see FolderList), sorted, at most
+   * FOLDER_LIST_LIMIT. Resolves null when the root is not a folder, the root
    * is a symlink, or a folder in the tree cannot be listed.
    */
   @ReactMethod
@@ -214,8 +216,8 @@ class DaakFsPathsModule(reactContext: ReactApplicationContext) :
           promise.resolve(null)
           return@thread
         }
-        var files = 0L
-        var bytes = 0L
+        val rootPath = root.canonicalFile.toPath()
+        val listing = FolderListing()
         val todo = mutableListOf(root)
         while (todo.isNotEmpty()) {
           val children = todo.removeAt(todo.lastIndex).listFiles()
@@ -228,14 +230,23 @@ class DaakFsPathsModule(reactContext: ReactApplicationContext) :
             if (child.isDirectory) {
               todo.add(child)
             } else if (child.isFile) {
-              files += 1
-              bytes += child.length()
+              // A file that resolves outside the root does not count.
+              val rel = FolderList.listed(rootPath, child) ?: continue
+              listing.add(rel, child.length())
             }
           }
         }
+        val list = Arguments.createArray()
+        for ((rel, size) in listing.entries()) {
+          list.pushMap(Arguments.createMap().apply {
+            putString("path", rel)
+            putDouble("size", size.toDouble())
+          })
+        }
         promise.resolve(Arguments.createMap().apply {
-          putDouble("files", files.toDouble())
-          putDouble("bytes", bytes.toDouble())
+          putDouble("files", listing.files.toDouble())
+          putDouble("bytes", listing.bytes.toDouble())
+          putArray("list", list)
         })
       } catch (_: Throwable) {
         promise.reject("E_FSPATHS", "the file operation did not complete")

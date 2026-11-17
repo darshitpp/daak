@@ -80,6 +80,32 @@ describe('folder picker facade', () => {
     expect(folderMocks.folderStats).toHaveBeenCalledWith('/d');
   });
 
+  it('the facade passes the list through and still works when native returns no list', async () => {
+    const list = [{ path: 'a.txt', size: 1 }, { path: 'pics/b.jpg', size: 2 }];
+    folderMocks.folderStats.mockResolvedValueOnce({ files: 5000, bytes: 99, list });
+    await expect(folderStats('/d')).resolves.toEqual({ files: 5000, bytes: 99, list });
+    // An old native build gives no list. The answer then has no list key.
+    folderMocks.folderStats.mockResolvedValueOnce({ files: 3, bytes: 99 });
+    const old = await folderStats('/d');
+    expect(old).toEqual({ files: 3, bytes: 99 });
+    expect(old).not.toHaveProperty('list');
+  });
+
+  it('the facade drops a list entry that is not a clean relative path', async () => {
+    const list = [
+      { path: 'ok/a.txt', size: 1 },
+      { path: '../up.txt', size: 1 },
+      { path: 'a/../b.txt', size: 1 },
+      { path: '/abs.txt', size: 1 },
+      { path: 'a//b.txt', size: 1 },
+      { path: './c.txt', size: 1 },
+      { path: '', size: 1 },
+      { path: 'bad-size.txt', size: -1 },
+    ];
+    folderMocks.folderStats.mockResolvedValueOnce({ files: 8, bytes: 8, list });
+    await expect(folderStats('/d')).resolves.toEqual({ files: 8, bytes: 8, list: [{ path: 'ok/a.txt', size: 1 }] });
+  });
+
   it('folderStats returns null when the native call rejects', async () => {
     folderMocks.folderStats.mockRejectedValueOnce(new Error('boom'));
     await expect(folderStats('/d')).resolves.toBeNull();

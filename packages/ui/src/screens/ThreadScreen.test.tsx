@@ -1189,6 +1189,52 @@ describe('ThreadScreen folder staging', () => {
     await waitFor(() => expect(host.discardPickedCopy).toHaveBeenCalledWith(COPY));
   });
 
+  it('the review sheet shows the tree when the host returns a list', async () => {
+    const list = [{ path: 'notes.txt', size: 100 }, { path: 'pics/beach.jpg', size: 2048 }];
+    const host = phone({ folderStats: jest.fn(async (p: string) => (p === COPY ? { ...STATS, list } : null)) });
+    mount(fakeEngine([peer]), host);
+    await screen.findByText('Nothing here yet');
+    await stageFolder();
+    fireEvent.press(screen.getByTestId('open-album'));
+    expect(await screen.findByTestId('file-tree')).toBeTruthy();
+    expect(screen.getByText('notes.txt')).toBeTruthy();
+    expect(screen.getByText('beach.jpg')).toBeTruthy();
+    // The host lists 2 of the 12 files, so the sheet says so.
+    expect(screen.getByText('Showing the first 2 of 12 files')).toBeTruthy();
+    // One listed folder has no open and shut header.
+    expect(screen.queryByTestId('review-folder-album')).toBeNull();
+  });
+
+  it('with 2 listed folders the review sheet shows one tree at a time', async () => {
+    const COPY2 = '/data/cache/daak-send/U2/photos';
+    const lists: Record<string, { path: string; size: number }[]> = {
+      [COPY]: [{ path: 'notes.txt', size: 100 }],
+      [COPY2]: [{ path: 'img.jpg', size: 5 }],
+    };
+    const onPickFolder = jest.fn<Promise<string | null>, []>().mockResolvedValueOnce(COPY).mockResolvedValueOnce(COPY2);
+    const host = phone({
+      onPickFolder,
+      folderStats: jest.fn(async (p: string) => (lists[p] ? { files: 1, bytes: 10, list: lists[p] } : null)),
+    });
+    mount(fakeEngine([peer]), host);
+    await screen.findByText('Nothing here yet');
+    fireEvent.press(screen.getByTestId('pick-files'));
+    fireEvent.press(screen.getByTestId('pick-menu-folder'));
+    await screen.findByText('album · 1 file');
+    fireEvent.press(screen.getByTestId('pick-files'));
+    fireEvent.press(screen.getByTestId('pick-menu-folder'));
+    await screen.findByText('photos · 1 file');
+    fireEvent.press(screen.getByTestId('open-album'));
+    // The first listed folder is open. The other is shut, so the trees together stay in one height.
+    expect(await screen.findAllByTestId('file-tree')).toHaveLength(1);
+    expect(screen.getByText('notes.txt')).toBeTruthy();
+    expect(screen.queryByText('img.jpg')).toBeNull();
+    fireEvent.press(screen.getByTestId('review-folder-photos'));
+    expect(screen.getAllByTestId('file-tree')).toHaveLength(1);
+    expect(screen.getByText('img.jpg')).toBeTruthy();
+    expect(screen.queryByText('notes.txt')).toBeNull();
+  });
+
   it('lists a folder as one row in the review sheet', async () => {
     const host = phone();
     const fileSizes = jest.fn(async (p: string[]) => p.map(() => 1024));

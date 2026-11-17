@@ -9,7 +9,13 @@ apply plugin: 'org.jetbrains.kotlin.android'
 // Without this, NativeDaakFsPathsSpec is never generated and nothing compiles.
 apply plugin: 'com.facebook.react'
 
-repositories { google(); mavenCentral() }
+repositories {
+  google()
+  mavenCentral()
+  // The offline unit test build reads JUnit from the local Maven cache. The
+  // filter keeps every other dependency on google() and mavenCentral().
+  mavenLocal { content { includeGroup 'junit'; includeGroup 'org.hamcrest' } }
+}
 
 android {
   namespace 'dev.darshit.daak.fspaths'
@@ -20,4 +26,5 @@ android {
 dependencies {
   implementation 'com.facebook.react:react-android'
   implementation 'androidx.core:core-ktx:1.13.1'
+  testImplementation 'junit:junit:4.13.2'
 }

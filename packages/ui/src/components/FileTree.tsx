@@ -33,6 +33,8 @@ function treeRows(list: TreeNode[], folded: ReadonlySet<string>, depth = 0, pare
 }
 
 const plural = (n: number) => `${n} ${n === 1 ? 'file' : 'files'}`;
+/** A folder name that is empty after the clean shows a placeholder. */
+const dirName = (name: string) => cleanName(name) || 'folder';
 
 /**
  * The files of one folder as a tree (design `add-sheet.html` screen 4). A
@@ -81,14 +83,14 @@ export function FileTree({ items, maxHeight, thumb, sub, trail, fillOf }: {
         <Pressable
           testID={`folder-dir-${r.path}`}
           accessibilityRole="button"
-          accessibilityLabel={`Folder ${cleanName(r.name)}`}
+          accessibilityLabel={`Folder ${dirName(r.name)}`}
           accessibilityState={{ expanded: r.open }}
           onPress={() => toggle(r.path)}
           style={({ pressed }) => [ui.listRow, indent, pressed ? ui.pressed : null]}
         >
           <Text style={ui.hint}>{r.open ? '▾' : '▸'}</Text>
-          <Text style={[ui.rowTitle, ui.fill]} numberOfLines={1} ellipsizeMode="middle">{`${cleanName(r.name)}/`}</Text>
-          <Text style={ui.rowSub}>{plural(r.files)}</Text>
+          <Text style={[ui.rowTitle, ui.fill]} numberOfLines={1} ellipsizeMode="middle">{`${dirName(r.name)}/`}</Text>
+          <Text style={ui.rowSub} numberOfLines={1}>{plural(r.files)}</Text>
         </Pressable>
       );
     }
@@ -101,8 +103,8 @@ export function FileTree({ items, maxHeight, thumb, sub, trail, fillOf }: {
         {pct !== null ? <BubbleFill testID={`folder-file-fill-${id}`} progress={pct} failed={false} done={false} /> : null}
         <Preview item={i} visible={seen.has(r.key)} thumb={thumb} />
         <View style={ui.fill}>
-          <Text style={ui.rowTitle} numberOfLines={1} ellipsizeMode="middle">{cleanName(i.name ?? 'file')}</Text>
-          {line !== '' ? <Text style={ui.rowSub}>{line}</Text> : null}
+          <Text style={ui.rowTitle} numberOfLines={1} ellipsizeMode="middle">{cleanName(i.name ?? 'file') || 'file'}</Text>
+          {line !== '' ? <Text style={ui.rowSub} numberOfLines={1}>{line}</Text> : null}
         </View>
         {trail?.(i)}
       </View>
@@ -133,9 +135,11 @@ const VIEWABLE = { itemVisiblePercentThreshold: 10 };
 /**
  * One staged folder in the review sheet: the name, the count, and the size.
  * With `files` (the paths below the folder) it also shows the tree. Without
- * them it shows only the count and the size.
+ * them it shows only the count and the size. A list shorter than `count` (the
+ * native cap) adds a line that says so. With `onToggle`, a tap on the name
+ * opens or shuts the tree, and `open` says which.
  */
-export function FolderReview({ name, count, bytes, files, root, thumb, maxHeight = 320, action }: {
+export function FolderReview({ name, count, bytes, files, root, thumb, maxHeight = 320, action, open = true, onToggle }: {
   name: string;
   count: number;
   bytes: number;
@@ -145,18 +149,43 @@ export function FolderReview({ name, count, bytes, files, root, thumb, maxHeight
   maxHeight?: number;
   /** The Remove button. */
   action?: React.ReactNode;
+  /** Whether the tree shows. Default: true. */
+  open?: boolean;
+  /** Opens or shuts the tree. Without it the name is not a button. */
+  onToggle?: () => void;
 }) {
   const items = useMemo(() => (files ? pathsToThreadItems(files, root) : null), [files, root]);
+  const title = dirName(name);
+  const head = (
+    <>
+      {onToggle && items !== null ? <Text style={ui.hint}>{open ? '▾' : '▸'}</Text> : null}
+      <View style={ui.fill}>
+        <Text style={ui.rowTitle} numberOfLines={1} ellipsizeMode="middle">{title}</Text>
+        <Text style={ui.rowSub} numberOfLines={1}>{folderSub({ files: count }, humanBytes(bytes))}</Text>
+        {files && files.length < count ? (
+          <Text style={ui.rowSub} numberOfLines={1}>{`Showing the first ${files.length} of ${count} files`}</Text>
+        ) : null}
+      </View>
+    </>
+  );
   return (
     <View>
       <View style={ui.listRow}>
-        <View style={ui.fill}>
-          <Text style={ui.rowTitle} numberOfLines={1} ellipsizeMode="middle">{cleanName(name)}</Text>
-          <Text style={ui.rowSub}>{folderSub({ files: count }, humanBytes(bytes))}</Text>
-        </View>
+        {onToggle && items !== null ? (
+          <Pressable
+            testID={`review-folder-${name}`}
+            accessibilityRole="button"
+            accessibilityLabel={`Folder ${title}`}
+            accessibilityState={{ expanded: open }}
+            onPress={onToggle}
+            style={({ pressed }) => [ui.row, ui.fill, pressed ? ui.pressed : null]}
+          >
+            {head}
+          </Pressable>
+        ) : head}
         {action}
       </View>
-      {items !== null ? <FileTree items={items} maxHeight={maxHeight} thumb={thumb} /> : null}
+      {items !== null && open ? <FileTree items={items} maxHeight={maxHeight} thumb={thumb} /> : null}
     </View>
   );
 }

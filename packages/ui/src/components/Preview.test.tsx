@@ -181,6 +181,13 @@ describe('Preview', () => {
     expect(screen.getByText('2.9 MB')).toBeTruthy();
   });
 
+  it('the larger view uses the cleaned name in the title and the label', async () => {
+    render(<Preview item={photo({ name: 'evil\u202Egpj.exe', destPath: '/d/x' })} visible />);
+    fireEvent.press(screen.getByLabelText('Open the preview of evilgpj.exe'));
+    expect(screen.getByText('evilgpj.exe')).toBeTruthy();
+    expect(screen.queryByText('evil\u202Egpj.exe')).toBeNull();
+  });
+
   it('a tap on a tile opens the larger tile with the name', async () => {
     render(<Preview item={photo({ name: 'report.pdf', destPath: '/d/report.pdf' })} visible />);
     fireEvent.press(screen.getByLabelText('Open the preview of report.pdf'));

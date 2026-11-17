@@ -3,7 +3,7 @@ import { StyleSheet, View } from 'react-native';
 import type { DeviceInfo } from '@daak/core';
 import { DashboardScreen } from '../screens/DashboardScreen';
 import { SettingsScreen } from '../screens/SettingsScreen';
-import { ThreadScreen, type BatchHost, type MediaHost } from '../screens/ThreadScreen';
+import { ThreadScreen, type BatchHost, type MediaHost, type StagedFolder } from '../screens/ThreadScreen';
 import { QuarantineScreen } from '../screens/QuarantineScreen';
 import type { InboxActions } from '../inbox-actions';
 import type { PhotosHost } from './PhotosAccessRow';
@@ -131,7 +131,7 @@ export function AppShell({
   /** The phone folder picker. It resolves the path of a copy, or null on Cancel. */
   onPickFolder?: () => Promise<string | null>;
   /** The file count and the size of a folder. Null for a path that is not a folder. */
-  folderStats?: (path: string) => Promise<{ files: number; bytes: number } | null>;
+  folderStats?: (path: string) => Promise<StagedFolder | null>;
   /** Deletes a copy that `onPickFolder` made. */
   discardPickedCopy?: (path: string) => Promise<void>;
   /** The label of the add button when there is no folder menu. macOS sets `Add files or folders`. */

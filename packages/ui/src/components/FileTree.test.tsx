@@ -37,6 +37,26 @@ describe('cleanName', () => {
 });
 
 describe('FileTree', () => {
+  it('a name that is empty after the clean shows a placeholder', () => {
+    // A folder name of only hidden characters, a file name of only hidden
+    // characters, and a path with a trailing slash (an empty file name).
+    render(tree([
+      { path: '\u202E\u200F/a.txt', size: 1 },
+      { path: '\u200B\u202E', size: 1 },
+      { path: 'docs/', size: 1 },
+    ]));
+    expect(screen.getByText('folder/')).toBeTruthy();
+    expect(screen.getByLabelText('Folder folder')).toBeTruthy();
+    expect(screen.getAllByText('file')).toHaveLength(2);
+    expect(screen.getByText('a.txt')).toBeTruthy();
+  });
+
+  it('the sub line of a row has one line', () => {
+    render(tree([{ path: 'a.txt', size: 1 }, { path: 'sub/b.txt', size: 2 }]));
+    expect(screen.getByText('1 B').props.numberOfLines).toBe(1);
+    expect(screen.getByText('1 file').props.numberOfLines).toBe(1);
+  });
+
   it('a 5000-file folder renders at most the window size', () => {
     const paths = Array.from({ length: 5000 }, (_, i) => ({ path: `big/f${String(i).padStart(4, '0')}.bin`, size: 10 }));
     render(tree(paths));
@@ -120,6 +140,28 @@ describe('FolderReview', () => {
     expect(screen.getByText('album')).toBeTruthy();
     expect(screen.getByText(`42 files · ${humanBytes(380 * 1024 * 1024)}`)).toBeTruthy();
     expect(screen.queryByTestId('file-tree')).toBeNull();
+  });
+
+  it('the sheet says how many files it shows when the list is cut', () => {
+    const files = [{ path: 'a.txt', size: 1 }, { path: 'b.txt', size: 2 }];
+    const { rerender } = render(<FolderReview name="album" count={5000} bytes={3} files={files} />);
+    expect(screen.getByText('Showing the first 2 of 5000 files')).toBeTruthy();
+    expect(screen.getByText('Showing the first 2 of 5000 files').props.numberOfLines).toBe(1);
+    rerender(<FolderReview name="album" count={2} bytes={3} files={files} />);
+    expect(screen.queryByText(/Showing the first/)).toBeNull();
+  });
+
+  it('a shut folder review hides its tree, and a tap on the name opens it', () => {
+    const onToggle = jest.fn();
+    const files = [{ path: 'a.txt', size: 1 }];
+    const { rerender } = render(<FolderReview name="album" count={1} bytes={1} files={files} open={false} onToggle={onToggle} />);
+    expect(screen.queryByTestId('file-tree')).toBeNull();
+    expect(screen.getByText('▸')).toBeTruthy();
+    fireEvent.press(screen.getByTestId('review-folder-album'));
+    expect(onToggle).toHaveBeenCalledTimes(1);
+    rerender(<FolderReview name="album" count={1} bytes={1} files={files} open onToggle={onToggle} />);
+    expect(screen.getByTestId('file-tree')).toBeTruthy();
+    expect(screen.getByText('▾')).toBeTruthy();
   });
 
   it('the sheet with a file list shows the tree', () => {

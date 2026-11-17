@@ -91,6 +91,25 @@ it('reaches the platform folder picker from the Folder row', async () => {
   expect(folderStats).toHaveBeenCalledWith('/cache/daak-send/U1/album');
 });
 
+// Task 10b: the file list from the platform folderStats reaches the review sheet.
+it('shows the tree from the platform folder list in the review sheet', async () => {
+  const { pickFolder, folderStats } = jest.requireMock('@daak/platform');
+  pickFolder.mockResolvedValueOnce('/cache/daak-send/U1/album');
+  folderStats.mockResolvedValueOnce({ files: 2, bytes: 30, list: [{ path: 'a.txt', size: 10 }, { path: 'sub/b.txt', size: 20 }] });
+  const pixel = { deviceId: 'aa'.repeat(16), name: 'Pixel 9', addr: '192.168.1.9:40001', online: true, presence: 'online' as const, paired: true };
+  jest.spyOn(engine, 'devices').mockResolvedValue([pixel]);
+  render(<App />);
+  fireEvent.press(await screen.findByTestId('open-' + pixel.deviceId));
+  await waitFor(() => expect(screen.getByTestId('pick-files')).toBeTruthy());
+  fireEvent.press(screen.getByTestId('pick-files'));
+  fireEvent.press(screen.getByTestId('pick-menu-folder'));
+  await waitFor(() => expect(screen.getByText('album · 2 files')).toBeTruthy());
+  fireEvent.press(screen.getByTestId('open-album'));
+  await waitFor(() => expect(screen.getByTestId('file-tree')).toBeTruthy());
+  expect(screen.getByText('a.txt')).toBeTruthy();
+  expect(screen.getByText('sub/')).toBeTruthy();
+});
+
 // The Add photos row reaches the platform media picker.
 it('the Add photos button reaches the platform picker', async () => {
   const { pickMedia } = jest.requireMock('@daak/platform');
