@@ -113,11 +113,11 @@ final class LiveActivityGateTests: XCTestCase {
     guard let state = starter.updates.last else { return XCTFail("no update reached the activity") }
     // The content state has exactly these fields, and none is a name.
     XCTAssertEqual(Mirror(reflecting: state).children.map(\.label),
-                   ["percent", "fileCount", "sending", "receiving", "title"])
+                   ["percent", "transferCount", "sending", "receiving", "title"])
     XCTAssertEqual(Mirror(reflecting: DaakTransferAttributes(direction: .sending)).children.map(\.label),
                    ["direction"])
     XCTAssertEqual(state.title, "Sending")
-    XCTAssertEqual(state.fileCount, 2)
+    XCTAssertEqual(state.transferCount, 2)
     XCTAssertEqual(state.percent, 25)
     // The transfer id is not a name either. It does not reach the state.
     XCTAssertFalse(String(describing: state).contains("t1"))

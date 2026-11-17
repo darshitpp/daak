@@ -57,7 +57,7 @@ describe('the DaakLiveActivity widget target', () => {
 describe('the Live Activity carries no name', () => {
   it('has exactly the 5 content fields and the 1 attribute field', () => {
     const vars = [...code(attrs).matchAll(/^\s*var (\w+):/gm)].map((m) => m[1]);
-    expect(vars).toEqual(['percent', 'fileCount', 'sending', 'receiving', 'title', 'direction']);
+    expect(vars).toEqual(['percent', 'transferCount', 'sending', 'receiving', 'title', 'direction']);
   });
 
   it.each([['deviceName'], ['fileName'], ['thumbnail']])('has no %s in the attributes or the feed', (name) => {
@@ -76,6 +76,13 @@ describe('the Live Activity carries no name', () => {
     const re = /Notification\.Name\("([^"]+)"\)/;
     expect(pod.match(re)?.[1]).toBe('dev.darshit.daak.liveActivity');
     expect(feed.match(re)?.[1]).toBe('dev.darshit.daak.liveActivity');
+  });
+
+  it('labels the count as transfers, not files', () => {
+    const widget = code(read('apps/mobile/ios/DaakLiveActivity/DaakLiveActivity.swift'));
+    expect(widget).toContain('"1 transfer"');
+    expect(widget).toContain('"\\(s.transferCount) transfers"');
+    expect(widget).not.toMatch(/"[^"]*\bfiles?\b[^"]*"/);
   });
 
   it('mirrors titleFor in the 3 Swift titles', () => {

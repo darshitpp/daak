@@ -103,7 +103,7 @@ final class LiveActivityGate {
     let total = bytes.values.reduce(0) { $0 + $1.total }
     let percent = total > 0 ? Int(min(100, done * 100 / total)) : 0
     return State(percent: percent,
-                 fileCount: bytes.count,
+                 transferCount: bytes.count,
                  sending: sending,
                  receiving: receiving,
                  title: DaakTransferTitle.title(sending: sending, receiving: receiving))

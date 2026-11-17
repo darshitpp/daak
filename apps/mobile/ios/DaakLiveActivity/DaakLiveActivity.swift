@@ -15,7 +15,7 @@ struct DaakLiveActivityBundle: WidgetBundle {
 }
 
 /// The card shows the generic title, a progress bar, the percent, and the
-/// count. It shows no file name, no device name, and no thumbnail: the
+/// transfer count. It shows no file name, no device name, and no thumbnail: the
 /// content state has none (see DaakTransferAttributes.swift).
 struct DaakTransferLiveActivity: Widget {
   var body: some WidgetConfiguration {
@@ -37,7 +37,9 @@ struct DaakTransferLiveActivity: Widget {
         DynamicIslandExpandedRegion(.bottom) {
           VStack(alignment: .leading, spacing: 4) {
             ProgressView(value: fraction(state))
-            Text(count(state)).font(.caption).foregroundStyle(.secondary)
+            if let count = count(state) {
+              Text(count).font(.caption).foregroundStyle(.secondary)
+            }
           }
         }
       } compactLeading: {
@@ -63,7 +65,9 @@ private struct LockScreenCard: View {
         Text("\(state.percent)%").font(.headline).monospacedDigit()
       }
       ProgressView(value: fraction(state))
-      Text(count(state)).font(.caption).foregroundStyle(.secondary)
+      if let count = count(state) {
+        Text(count).font(.caption).foregroundStyle(.secondary)
+      }
     }
   }
 }
@@ -81,6 +85,11 @@ private func fraction(_ s: DaakTransferAttributes.ContentState) -> Double {
   Double(min(max(s.percent, 0), 100)) / 100
 }
 
-private func count(_ s: DaakTransferAttributes.ContentState) -> String {
-  s.fileCount == 1 ? "1 file" : "\(s.fileCount) files"
+/// The transfer count. With 0 the card shows no count line.
+private func count(_ s: DaakTransferAttributes.ContentState) -> String? {
+  switch s.transferCount {
+  case ..<1: return nil
+  case 1: return "1 transfer"
+  default: return "\(s.transferCount) transfers"
+  }
 }
