@@ -45,6 +45,26 @@ export interface Spec extends TurboModule {
    * an old native build has no method (Task 3).
    */
   discardThumbnail?(path: string): Promise<void>;
+  /**
+   * The Photos picker (PHPickerViewController, macOS 13 and later). Resolves the
+   * JSON text of `[{ token, name, size }]`, the shape of the mobile pickMedia.
+   * The pick copies no bytes. A cancel gives `[]`. Rejects `E_PICK_BUSY` when a
+   * pick is open and `E_TOO_MANY` above 8000 items. Optional: an old native
+   * build has no method.
+   */
+  pickMedia?(): Promise<string>;
+  /**
+   * Copies one picked item into `<caches>/daak-send/<uuid>/<cleaned name>` and
+   * resolves the absolute path of the copy. Rejects `NO_SPACE:<needed bytes>`,
+   * `E_SOURCE_GONE`, `NOT_DOWNLOADED`, or `E_MATERIALIZE`. No reject message
+   * holds a name, a token, or a path.
+   */
+  materialize?(token: string): Promise<string>;
+  /**
+   * Deletes the slot `<caches>/daak-send/<uuid>` of a copy that materialize
+   * made. Any other path does nothing. Never rejects.
+   */
+  discardPickedCopy?(path: string): Promise<void>;
   addListener(eventName: string): void;
   removeListeners(count: number): void;
 }

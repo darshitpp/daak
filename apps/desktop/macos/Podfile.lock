@@ -2783,7 +2783,7 @@ SPEC CHECKSUMS:
   DaakNotify: f0f3d1bce19bb2c39e3f5f266d9cf42171e518d9
   DaakQrScanner: e6132b8e3bdc77f5234bf83644f41852e8a2fc8c
   DaakSecureStore: 3ca0a8f459c894614648ee986de5529c98d4ab44
-  DaakShare: 63bc265cb7e5d409c4be46df1091bc1cad4b8a0a
+  DaakShare: d87f5edb192298c953bb48e12c95d3adeafa93f6
   DaakTray: 7dfd22ae65c6793ecad18724917ccea10c9d26b1
   DoubleConversion: d31b1eb37f6d6f456530c4fd9124b857d6889cab
   fast_float: 20817c22759af6ac8d4d67e6e059b8b499953656

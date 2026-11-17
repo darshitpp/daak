@@ -4,7 +4,9 @@
 #import <Cocoa/Cocoa.h>
 #import <CommonCrypto/CommonDigest.h>
 #import <ImageIO/ImageIO.h>
+#import <PhotosUI/PhotosUI.h>
 #import <React/RCTUtils.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #include <stdlib.h>
 #include <sys/stat.h>
 
@@ -255,12 +257,215 @@ static void DaakThumbRender(NSString *path, DaakThumbJob *job, void (^done)(NSSt
                                   }];
 }
 
+// MARK: - Photos picker
+//
+// The rules of pickMedia and materialize. iOS has the same rules in
+// DaakShare.swift (maxMedia, maxLeafBytes, maxExtChars, mediaMargin, safeLeaf,
+// newSendSlot). macOS allows more items: the album limit of the UI is 8000.
+
+static const NSInteger kMaxMedia = 8000;
+static const NSUInteger kMaxLeafBytes = 200;
+static const NSUInteger kMaxExtChars = 16;
+static const long long kMediaMargin = 16LL * 1024 * 1024;
+
+// The providers of the picks of this process, by token. A provider makes a new
+// temporary file for each load, so a token stays good until the app quits.
+static NSMutableDictionary<NSString *, NSItemProvider *> *sMediaProviders;
+
+// `<caches>/daak-send`. Only pickMedia copies go here on macOS.
+static NSURL *DaakSendRoot(void) {
+  NSURL *caches = [NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject;
+  return [caches URLByAppendingPathComponent:@"daak-send" isDirectory:YES];
+}
+
+// A new slot `<caches>/daak-send/<uuid>`. The caller makes the folder.
+static NSURL *DaakNewSendSlot(void) {
+  return [DaakSendRoot() URLByAppendingPathComponent:NSUUID.UUID.UUIDString isDirectory:YES];
+}
+
+// Deletes the slot of a copy: `<caches>/daak-send/<uuid>/...`. The path must
+// resolve below the root, and the slot name must be a UUID. Any other path does
+// nothing. A user file is never below the root.
+static void DaakDiscardSendSlot(NSString *path) {
+  if (![path hasPrefix:@"/"]) return;
+  NSFileManager *fm = NSFileManager.defaultManager;
+  NSURL *rootURL = DaakSendRoot();
+  [fm createDirectoryAtURL:rootURL withIntermediateDirectories:YES attributes:nil error:nil];
+  NSString *root = DaakRealPath(rootURL.path);
+  if (root == nil) return;
+  NSString *target = [NSURL fileURLWithPath:path].URLByStandardizingPath.URLByResolvingSymlinksInPath.path;
+  NSString *prefix = [root stringByAppendingString:@"/"];
+  if (![target hasPrefix:prefix]) return;
+  NSString *slotName = [target substringFromIndex:prefix.length].pathComponents.firstObject;
+  if (slotName == nil || [[NSUUID alloc] initWithUUIDString:slotName] == nil) return;
+  NSString *slot = [root stringByAppendingPathComponent:slotName];
+  dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+    // A copy that is already gone is the wanted result.
+    [NSFileManager.defaultManager removeItemAtPath:slot error:nil];
+  });
+}
+
+// Clean one file name. The rule is the same as iOS DaakShare.safeLeaf: keep the
+// last path part, replace control characters and `/:*?"<>|\` with `_`, and cut
+// to kMaxLeafBytes of UTF-8. A short extension stays. An empty result gives
+// `media`.
+static NSString *DaakSafeLeaf(NSString *name) {
+  NSString *leaf = [name componentsSeparatedByString:@"/"].lastObject ?: @"";
+  leaf = [leaf componentsSeparatedByString:@"\\"].lastObject ?: @"";
+  NSCharacterSet *bad = [NSCharacterSet characterSetWithCharactersInString:@"/:*?\"<>|\\"];
+  NSMutableString *replaced = [NSMutableString stringWithCapacity:leaf.length];
+  for (NSUInteger i = 0; i < leaf.length; i++) {
+    unichar c = [leaf characterAtIndex:i];
+    if (c < 0x20 || [bad characterIsMember:c]) [replaced appendString:@"_"];
+    else [replaced appendFormat:@"%C", c];
+  }
+  NSString *cleaned = [replaced stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+  if (cleaned.length == 0 || [cleaned isEqualToString:@"."] || [cleaned isEqualToString:@".."]) return @"media";
+  if ([cleaned lengthOfBytesUsingEncoding:NSUTF8StringEncoding] <= kMaxLeafBytes) return cleaned;
+  NSString *ext = @"";
+  NSRange dot = [cleaned rangeOfString:@"." options:NSBackwardsSearch];
+  if (dot.location != NSNotFound && dot.location > 0 && cleaned.length - dot.location - 1 <= kMaxExtChars) {
+    ext = [cleaned substringFromIndex:dot.location];
+  }
+  NSString *stem = [cleaned substringToIndex:cleaned.length - ext.length];
+  NSUInteger budget = kMaxLeafBytes - [ext lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
+  NSMutableString *out = [NSMutableString string];
+  __block NSUInteger used = 0;
+  [stem enumerateSubstringsInRange:NSMakeRange(0, stem.length)
+                           options:NSStringEnumerationByComposedCharacterSequences
+                        usingBlock:^(NSString *part, NSRange r, NSRange er, BOOL *stop) {
+                          NSUInteger n = [part lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
+                          if (used + n > budget) { *stop = YES; return; }
+                          [out appendString:part];
+                          used += n;
+                        }];
+  return [out stringByAppendingString:ext];
+}
+
+// The first registered type that is an image or a movie.
+static NSString *DaakMediaType(NSItemProvider *provider) {
+  for (NSString *identifier in provider.registeredTypeIdentifiers) {
+    UTType *type = [UTType typeWithIdentifier:identifier];
+    if ([type conformsToType:UTTypeImage] || [type conformsToType:UTTypeMovie]) return identifier;
+  }
+  return nil;
+}
+
+// The suggested name plus the extension of the media type, cleaned.
+static NSString *DaakMediaName(NSItemProvider *provider) {
+  NSString *base = provider.suggestedName.length > 0 ? provider.suggestedName : @"media";
+  NSString *type = DaakMediaType(provider);
+  NSString *ext = type != nil ? [UTType typeWithIdentifier:type].preferredFilenameExtension : nil;
+  if (ext == nil || [base.pathExtension.lowercaseString isEqualToString:ext.lowercaseString]) return DaakSafeLeaf(base);
+  return DaakSafeLeaf([base stringByAppendingPathExtension:ext] ?: base);
+}
+
+static NSItemProvider *DaakMediaProvider(NSString *token) {
+  @synchronized(RNShare.class) {
+    return sMediaProviders[token];
+  }
+}
+
+// A full disk gives NO_SPACE with the size plus kMediaMargin, or 0 for an
+// unknown size. Any other error gives `other`. No message holds a name, a
+// token, or a path.
+static void DaakMediaReject(NSError *error, long long size, NSString *other, RCTPromiseRejectBlock reject) {
+  NSError *under = error.userInfo[NSUnderlyingErrorKey];
+  BOOL full = (error != nil && [error.domain isEqualToString:NSCocoaErrorDomain] && error.code == NSFileWriteOutOfSpaceError) ||
+              (error != nil && [error.domain isEqualToString:NSPOSIXErrorDomain] && error.code == ENOSPC) ||
+              ([under.domain isEqualToString:NSPOSIXErrorDomain] && under.code == ENOSPC);
+  if (full) {
+    long long needed = size >= 0 ? size + kMediaMargin : 0;
+    reject(@"NO_SPACE", [NSString stringWithFormat:@"NO_SPACE:%lld", needed], nil);
+  } else if ([other isEqualToString:@"NOT_DOWNLOADED"]) {
+    reject(@"NOT_DOWNLOADED", @"NOT_DOWNLOADED", nil);
+  } else {
+    reject(@"E_MATERIALIZE", @"Daak could not prepare a file for sending.", nil);
+  }
+}
+
+// One open Photos pick. The picker holds its delegate weakly, so RNShare holds
+// this object until the pick ends.
+API_AVAILABLE(macos(13.0))
+@interface DaakMediaPick : NSObject <PHPickerViewControllerDelegate>
+@property(nonatomic, strong, nullable) PHPickerViewController *picker;
+@property(nonatomic, copy, nullable) RCTPromiseResolveBlock resolve;
+@property(nonatomic, copy, nullable) RCTPromiseRejectBlock reject;
+@property(nonatomic, copy, nullable) void (^onEnd)(DaakMediaPick *pick);
+@end
+
+@implementation DaakMediaPick
+
+// The system calls this on the main thread for a pick and for a cancel.
+- (void)picker:(PHPickerViewController *)picker didFinishPicking:(NSArray<PHPickerResult *> *)results {
+  if (picker.presentingViewController != nil) [picker.presentingViewController dismissViewController:picker];
+  RCTPromiseResolveBlock resolve = self.resolve;
+  RCTPromiseRejectBlock reject = self.reject;
+  self.resolve = nil;
+  self.reject = nil;
+  self.picker = nil;
+  if (self.onEnd != nil) self.onEnd(self);
+  self.onEnd = nil;
+  if (resolve == nil || reject == nil) return;
+  // A cancel is not an error. JS gets an empty list and sends nothing.
+  if (results.count == 0) { resolve(@"[]"); return; }
+  // A cut list sends fewer items than the user picked, in silence.
+  if (results.count > kMaxMedia) {
+    reject(@"E_TOO_MANY", @"too many items; pick fewer", nil);
+    return;
+  }
+  // The pick copies no bytes and reads no size. The copy runs at send time.
+  NSMutableArray *items = [NSMutableArray arrayWithCapacity:results.count];
+  NSMutableDictionary<NSString *, NSItemProvider *> *found = [NSMutableDictionary dictionary];
+  for (PHPickerResult *result in results) {
+    NSString *token = [@"provider:" stringByAppendingString:NSUUID.UUID.UUIDString];
+    found[token] = result.itemProvider;
+    [items addObject:@{@"token" : token, @"name" : DaakMediaName(result.itemProvider), @"size" : [NSNull null]}];
+  }
+  @synchronized(RNShare.class) {
+    if (sMediaProviders == nil) sMediaProviders = [NSMutableDictionary dictionary];
+    [sMediaProviders addEntriesFromDictionary:found];
+  }
+  NSData *data = [NSJSONSerialization dataWithJSONObject:items options:0 error:nil];
+  NSString *json = data != nil ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
+  if (json == nil) {
+    reject(@"E_PICK", @"the media selection could not be read", nil);
+    return;
+  }
+  resolve(json);
+}
+
+@end
+
 @implementation RNShare {
   NSSharingServicePicker *_picker;
   NSOpenPanel *_panel;
+  // A DaakMediaPick while a Photos pick is open. `id`, because the class needs macOS 13.
+  id _mediaPick;
 }
 
 RCT_EXPORT_MODULE(DaakSystemShare)
+
+- (instancetype)init {
+  if (self = [super init]) {
+    // Delete the copies that an earlier run left in <caches>/daak-send. The
+    // engine stages each file before a send resolves, so no send reads them.
+    // The list is read now, so a copy of this run is never in it.
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+      NSURL *root = DaakSendRoot();
+      NSArray<NSURL *> *old = [NSFileManager.defaultManager contentsOfDirectoryAtURL:root
+                                                          includingPropertiesForKeys:nil
+                                                                             options:0
+                                                                               error:nil];
+      if (old.count == 0) return;
+      dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        for (NSURL *url in old) [NSFileManager.defaultManager removeItemAtURL:url error:nil];
+      });
+    });
+  }
+  return self;
+}
 
 // Same one-liner as RNTray.mm/RNWindowHost.mm: this drives AppKit from an
 // RCT_EXPORT_METHOD, so without it the bridge synthesises a background queue
@@ -407,6 +612,111 @@ RCT_EXPORT_METHOD(copyText : (NSString *)text resolve : (RCTPromiseResolveBlock)
   [pasteboard clearContents];
   BOOL ok = [pasteboard setString:text forType:NSPasteboardTypeString];
   resolve(@(ok));
+}
+
+// The Photos picker. PHPickerViewController runs out of process, so the app
+// needs no Photos access and no usage text. Resolves the JSON text of
+// `[{ token, name, size }]`, the shape of the mobile pickMedia. The pick copies
+// no bytes. A cancel gives `[]`. Rejects E_PICK_BUSY while a pick is open.
+RCT_EXPORT_METHOD(pickMedia : (RCTPromiseResolveBlock)resolve reject : (RCTPromiseRejectBlock)reject) {
+  RCTAssertMainQueue();
+  if (@available(macOS 13.0, *)) {
+    DaakMediaPick *open = _mediaPick;
+    if (open != nil) {
+      if (open.picker.presentingViewController != nil) {
+        reject(@"E_PICK_BUSY", @"a pick is open", nil);
+        return;
+      }
+      // The old picker closed without a delegate call. The old promise gets an
+      // empty pick, and the new call continues.
+      if (open.resolve != nil) open.resolve(@"[]");
+      open.resolve = nil;
+      open.reject = nil;
+      open.onEnd = nil;
+      _mediaPick = nil;
+    }
+    // The dashboard window shows the composer. The popover has no media row.
+    NSWindow *window = NSApp.mainWindow ?: NSApp.keyWindow;
+    NSViewController *host = window.isVisible ? window.contentViewController : nil;
+    if (host == nil) {
+      reject(@"E_NO_WINDOW", @"no visible window for the media picker", nil);
+      return;
+    }
+    PHPickerConfiguration *config = [[PHPickerConfiguration alloc] init];
+    config.filter = [PHPickerFilter anyFilterMatchingSubfilters:@[ PHPickerFilter.imagesFilter, PHPickerFilter.videosFilter ]];
+    // The picker itself stops the user at the limit, so no pick is cut.
+    config.selectionLimit = kMaxMedia;
+    // Current gives the original bytes. Compatible transcodes (iOS device test 2026-11-11).
+    config.preferredAssetRepresentationMode = PHPickerConfigurationAssetRepresentationModeCurrent;
+    PHPickerViewController *picker = [[PHPickerViewController alloc] initWithConfiguration:config];
+    DaakMediaPick *pick = [DaakMediaPick new];
+    pick.picker = picker;
+    pick.resolve = resolve;
+    pick.reject = reject;
+    __weak RNShare *weakSelf = self;
+    pick.onEnd = ^(DaakMediaPick *ended) {
+      RNShare *strongSelf = weakSelf;
+      if (strongSelf != nil && strongSelf->_mediaPick == ended) strongSelf->_mediaPick = nil;
+    };
+    picker.delegate = pick;
+    _mediaPick = pick;
+    [host presentViewControllerAsSheet:picker];
+  } else {
+    reject(@"E_PICK", @"the media picker needs macOS 13", nil);
+  }
+}
+
+// Copy ONE picked item into `<caches>/daak-send/<uuid>/<cleaned name>` and
+// resolve the absolute path of the copy. Rejects NO_SPACE:<needed bytes>,
+// E_SOURCE_GONE, NOT_DOWNLOADED, or E_MATERIALIZE.
+RCT_EXPORT_METHOD(materialize : (NSString *)token resolve : (RCTPromiseResolveBlock)resolve reject : (RCTPromiseRejectBlock)reject) {
+  NSItemProvider *provider = DaakMediaProvider(token);
+  // A token of an earlier run has no provider.
+  if (provider == nil) {
+    reject(@"E_SOURCE_GONE", @"E_SOURCE_GONE", nil);
+    return;
+  }
+  NSString *type = DaakMediaType(provider);
+  if (type == nil) {
+    reject(@"E_MATERIALIZE", @"Daak could not prepare a file for sending.", nil);
+    return;
+  }
+  NSString *name = DaakSafeLeaf(DaakMediaName(provider));
+  NSURL *slot = DaakNewSendSlot();
+  [provider loadFileRepresentationForTypeIdentifier:type
+                                  completionHandler:^(NSURL *url, NSError *error) {
+                                    NSFileManager *fm = NSFileManager.defaultManager;
+                                    // A load error or a nil URL is an iCloud item that did not download.
+                                    if (url == nil || error != nil) {
+                                      [fm removeItemAtURL:slot error:nil];
+                                      DaakMediaReject(error, -1, @"NOT_DOWNLOADED", reject);
+                                      return;
+                                    }
+                                    // The system deletes the temporary file when this handler returns.
+                                    // So the move must be here.
+                                    NSNumber *bytes = nil;
+                                    [url getResourceValue:&bytes forKey:NSURLFileSizeKey error:nil];
+                                    long long size = bytes != nil ? bytes.longLongValue : -1;
+                                    NSURL *dest = [slot URLByAppendingPathComponent:name isDirectory:NO];
+                                    NSError *failure = nil;
+                                    BOOL ok = [fm createDirectoryAtURL:slot withIntermediateDirectories:YES attributes:nil error:&failure];
+                                    if (ok && ![fm moveItemAtURL:url toURL:dest error:nil]) {
+                                      ok = [fm copyItemAtURL:url toURL:dest error:&failure];
+                                    }
+                                    if (!ok) {
+                                      [fm removeItemAtURL:slot error:nil];
+                                      DaakMediaReject(failure, size, @"E_MATERIALIZE", reject);
+                                      return;
+                                    }
+                                    resolve(dest.path);
+                                  }];
+}
+
+// Deletes the slot of a copy that materialize made. DaakDiscardSendSlot holds
+// the rules. It always resolves null.
+RCT_EXPORT_METHOD(discardPickedCopy : (NSString *)path resolve : (RCTPromiseResolveBlock)resolve reject : (RCTPromiseRejectBlock)reject) {
+  DaakDiscardSendSlot(path);
+  resolve([NSNull null]);
 }
 
 // The document picker. Same signature as the mobile DaakShare.pickDocuments, so

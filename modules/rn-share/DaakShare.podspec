@@ -10,6 +10,7 @@ Pod::Spec.new do |s|
   s.source_files = "macos/**/*.{mm,h}"
   # makeThumbnail (RNShare.mm) calls ImageIO, AVFoundation, and CoreMedia.
   # An Objective-C++ file does not autolink a framework, so name them here.
-  s.frameworks = "AVFoundation", "CoreMedia", "ImageIO"
+  # pickMedia (RNShare.mm) calls PhotosUI and UniformTypeIdentifiers.
+  s.frameworks = "AVFoundation", "CoreMedia", "ImageIO", "PhotosUI", "UniformTypeIdentifiers"
   s.dependency "React-Core"
 end

@@ -20,6 +20,7 @@ import {
   subscribeServiceFiles,
 } from './service-files';
 import { desktopPickFiles, desktopPickFilesOrFolders } from './picker';
+import { desktopDiscardPickedCopy, desktopMediaHost } from './media';
 import { desktopInboxActions } from './inbox-actions';
 import { appInfo, formatAppInfo, type AppInfo } from '@daak/platform/src/appinfo';
 import { deviceInfo } from '@daak/platform/src/deviceinfo';
@@ -245,8 +246,12 @@ export function DaakDashboardShell({ engine, runtime }: {
           onShareSend={(d, share) => sendServiceFiles(engine, d, share)}
           onCancelShare={consumeServiceFiles}
           // One panel picks files and folders (RNShare.mm pickFilesOrFolders).
-          // There is no photo picker on macOS yet, so there is no menu.
+          // The Photos picker (RNShare.mm pickMedia) adds the second menu row.
+          // macOS has no album list, so there is no Albums row.
           pickFilesOrFolders={desktopPickFilesOrFolders}
+          media={desktopMediaHost}
+          // Deletes only the photo copies that the media host made.
+          discardPickedCopy={desktopDiscardPickedCopy}
           pickLabel="Add files or folders"
           folderStats={folderStats}
           // Thumbnails of received photos and videos (RNShare.mm makeThumbnail).
