@@ -10,12 +10,17 @@
 #        keychain access group. A free Apple ID can sign this app.
 #   on:  the app embeds each paid-team extension in EXPECTED_APPEX.
 #
-# The script reads the entitlements from the code signature of the app.
-# An app built with CODE_SIGNING_ALLOWED=NO has no signature, and Xcode
-# writes no .xcent file for it. For that app, give the third argument: the
-# entitlements file that CODE_SIGN_ENTITLEMENTS selects for the build. Read it
-# with `xcodebuild -showBuildSettings`. package-ipa.sh does this.
-# An unsigned app without a third argument has no entitlements to check.
+# Entitlements sources. The script checks EVERY source that it has:
+#   1. The code signature of the app (codesign -d --entitlements -).
+#   2. The third argument. Give the entitlements file that
+#      CODE_SIGN_ENTITLEMENTS selects for the build. Read it with
+#      `xcodebuild -showBuildSettings`. package-ipa.sh does this.
+# An app built with CODE_SIGNING_ALLOWED=NO has no signature, and Xcode writes
+# no .xcent file for it. In mode off, an unsigned app without a third argument
+# FAILS, because the script has no entitlements to check. To state that the
+# app has no entitlements, give a file that holds an empty dict.
+# A third argument that does not exist, that the script cannot read, or that
+# is not a property list FAILS.
 #
 # A SIMULATOR app carries the App Group on purpose. The iOS 26 simulator
 # keychain grants access only to a process that has an access group. See
@@ -52,46 +57,63 @@ esac
 
 PLATFORM="$(plutil -extract CFBundleSupportedPlatforms.0 raw -o - "$APP/Info.plist" 2>/dev/null || echo unknown)"
 
-# The entitlements as XML. The code signature is the first source. The third
-# argument is the second source.
-ENT_XML=""
-ENT_SOURCE="none"
+# The entitlements sources: one name and one XML document for each source.
+SOURCE_NAMES=()
+SOURCE_XML=()
+
 if codesign -d "$APP" >/dev/null 2>&1; then
-  ENT_XML="$(codesign -d --entitlements - --xml "$APP" 2>/dev/null || true)"
-  ENT_SOURCE="code signature"
-elif [ -n "$ENT_FILE" ]; then
-  [ -f "$ENT_FILE" ] || fail "$ENT_FILE does not exist."
-  ENT_XML="$(plutil -convert xml1 -o - "$ENT_FILE")"
-  ENT_SOURCE="$ENT_FILE"
-fi
-if [ -n "$ENT_XML" ]; then
-  ENT_XML="$(plutil -convert xml1 -o - - <<<"$ENT_XML")"
+  SIG_XML="$(codesign -d --entitlements - --xml "$APP" 2>/dev/null || true)"
+  # An ad-hoc signature with no entitlements prints nothing. That is an empty
+  # dict, not a missing source.
+  if [ -n "$SIG_XML" ]; then
+    SIG_XML="$(plutil -convert xml1 -o - - <<<"$SIG_XML")" ||
+      fail "the code signature holds entitlements that are not a valid property list."
+  fi
+  SOURCE_NAMES+=("code signature")
+  SOURCE_XML+=("$SIG_XML")
 fi
 
-has_key() {
-  grep -q "<key>$1</key>" <<<"$ENT_XML"
-}
+if [ -n "$ENT_FILE" ]; then
+  [ -f "$ENT_FILE" ] || fail "$ENT_FILE does not exist."
+  [ -r "$ENT_FILE" ] || fail "cannot read $ENT_FILE."
+  FILE_XML="$(plutil -convert xml1 -o - "$ENT_FILE" 2>/dev/null)" ||
+    fail "$ENT_FILE is not a valid property list."
+  SOURCE_NAMES+=("$ENT_FILE")
+  SOURCE_XML+=("$FILE_XML")
+fi
 
 APPEX_FOUND="$(find "$APP" -name '*.appex' -type d -prune -print | sed "s|^$APP/||" | sort)"
 
 echo "check-ipa-targets: app: $APP"
 echo "check-ipa-targets: platform: $PLATFORM"
 echo "check-ipa-targets: mode: $MODE"
-echo "check-ipa-targets: entitlements source: $ENT_SOURCE"
+if [ "${#SOURCE_NAMES[@]}" -eq 0 ]; then
+  echo "check-ipa-targets: entitlements source: none"
+else
+  for name in "${SOURCE_NAMES[@]}"; do
+    echo "check-ipa-targets: entitlements source: $name"
+  done
+fi
 echo "check-ipa-targets: embedded .appex: ${APPEX_FOUND:-none}"
 
 if [ "$MODE" = off ]; then
   [ -z "$APPEX_FOUND" ] || fail "the mode is off, but the app embeds: $APPEX_FOUND"
-  if has_key keychain-access-groups; then
-    fail "the mode is off, but the app requests keychain-access-groups."
-  fi
-  if has_key com.apple.security.application-groups; then
-    if [ "$PLATFORM" = iPhoneSimulator ]; then
-      echo "check-ipa-targets: the simulator app has the App Group (simulator keychain). Allowed."
-    else
-      fail "the mode is off, but the app requests com.apple.security.application-groups."
+  [ "${#SOURCE_NAMES[@]}" -gt 0 ] ||
+    fail "no entitlements source: give the entitlements file as the third argument. The app is not signed."
+  for i in "${!SOURCE_NAMES[@]}"; do
+    name="${SOURCE_NAMES[$i]}"
+    xml="${SOURCE_XML[$i]}"
+    if grep -q "<key>keychain-access-groups</key>" <<<"$xml"; then
+      fail "the mode is off, but the $name requests keychain-access-groups."
     fi
-  fi
+    if grep -q "<key>com.apple.security.application-groups</key>" <<<"$xml"; then
+      if [ "$PLATFORM" = iPhoneSimulator ]; then
+        echo "check-ipa-targets: the simulator app has the App Group (simulator keychain) in the $name. Allowed."
+      else
+        fail "the mode is off, but the $name requests com.apple.security.application-groups."
+      fi
+    fi
+  done
 else
   for appex in "${EXPECTED_APPEX[@]}"; do
     [ -d "$APP/PlugIns/$appex" ] || fail "the mode is on, but PlugIns/$appex is missing."
