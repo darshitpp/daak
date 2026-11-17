@@ -87,3 +87,25 @@ object ThumbPath {
     }
   }
 }
+
+/**
+ * A count of the decodes that run, with a cap. A decode that passes its
+ * deadline still runs, so it holds its slot until it really ends (`leave`).
+ * At the cap, makeThumbnail resolves null at once and starts no decode.
+ */
+class DecodeGate(private val cap: Int) {
+  var running = 0
+    private set
+
+  @Synchronized
+  fun tryEnter(): Boolean {
+    if (running >= cap) return false
+    running += 1
+    return true
+  }
+
+  @Synchronized
+  fun leave() {
+    if (running > 0) running -= 1
+  }
+}

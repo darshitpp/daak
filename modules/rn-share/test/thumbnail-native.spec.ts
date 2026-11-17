@@ -92,4 +92,38 @@ describe('native makeThumbnail', () => {
     expect(mac).toMatch(/appliesPreferredTrackTransform = YES/);
     expect(mac).toMatch(/kThumbDeadlineSeconds = 5/);
   });
+
+  // Fix round 1 (I1): a decode that passes its deadline keeps its slot, so a
+  // peer cannot start more than 3 decodes. The slot goes back at the real end.
+  it('every platform caps the running decodes, also after a deadline', () => {
+    expect(kotlinModule).toMatch(/MAX_DECODES = 3/);
+    expect(kotlinModule).toMatch(/if \(!decodeGate\.tryEnter\(\)\) return promise\.resolve\(null\)/);
+    expect(kotlinModule).toMatch(/try \{ thumbnail\(path\) \} finally \{ decodeGate\.leave\(\) \}/);
+    expect(kotlinModule).toMatch(/SynchronousQueue\(\)/);
+    expect(kotlinModule).toMatch(/ThreadPoolExecutor\.AbortPolicy\(\)/);
+    expect(kotlinModule).toMatch(/catch \(_: RejectedExecutionException\)/);
+    expect(kotlinModule).not.toMatch(/newCachedThreadPool/);
+
+    expect(swift).toMatch(/maxDecodes = 3/);
+    expect(swift).toMatch(/guard gate\.wait\(timeout: \.now\(\)\) == \.success else \{ return done\(nil\) \}/);
+    expect(swift).toMatch(/timerQueue\.asyncAfter\(deadline: \.now\(\) \+ deadline\)/);
+    expect(swift).toMatch(/cancelAllCGImageGeneration\(\)/);
+    expect(swift).toMatch(/finish\(result\)\n\s+\/\/ The decode really ends here, so its slot goes back\.\n\s+gate\.signal\(\)/);
+
+    expect(mac).toMatch(/kThumbMaxDecodes = 3/);
+    expect(mac).toMatch(/dispatch_semaphore_wait\(DaakThumbGate\(\), DISPATCH_TIME_NOW\) != 0/);
+    expect(mac).toMatch(/kThumbDeadlineSeconds \* NSEC_PER_SEC\), DaakThumbTimerQueue\(\)/);
+    expect(mac).toMatch(/\[job\.generator cancelAllCGImageGeneration\]/);
+    expect(mac).toMatch(/dispatch_semaphore_signal\(DaakThumbGate\(\)\)/);
+  });
+
+  // Fix round 1 (I2): a reference movie must not make the decoder read another file.
+  it('the video decoder reads no file but the checked one', () => {
+    expect(swift).toMatch(/AVURLAssetReferenceRestrictionsKey: AVAssetReferenceRestrictions\.forbidAll\.rawValue/);
+    expect(swift).not.toMatch(/AVURLAsset\(url: url\)/);
+    expect(mac).toMatch(/AVURLAssetReferenceRestrictionsKey : @\(AVAssetReferenceRestrictionForbidAll\)/);
+    expect(mac).not.toMatch(/URLAssetWithURL:url options:nil/);
+    expect(kotlinModule).toMatch(/FileInputStream\(file\)\.use \{ retriever\.setDataSource\(it\.fd\) \}/);
+    expect(kotlinModule).not.toMatch(/setDataSource\(file\.path\)/);
+  });
 });

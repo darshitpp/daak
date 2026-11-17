@@ -22,12 +22,15 @@ import androidx.core.content.FileProvider
 import com.facebook.react.bridge.*
 import com.facebook.react.module.annotations.ReactModule
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileNotFoundException
 import java.io.FileOutputStream
 import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.Callable
-import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.SynchronousQueue
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 import kotlin.math.ceil
@@ -46,6 +49,8 @@ class DaakShareModule(private val ctx: ReactApplicationContext) : NativeDaakShar
     // Room for the file system, on top of the size of one item. A copy that
     // grows past the reported size plus this margin stops.
     private const val MATERIALIZE_MARGIN = 16L * 1024 * 1024
+    // At most this count of thumbnail decodes run at one time, also after a deadline.
+    private const val MAX_DECODES = 3
   }
 
   private var pickPromise: Promise? = null
@@ -220,10 +225,18 @@ class DaakShareModule(private val ctx: ReactApplicationContext) : NativeDaakShar
   }
 
   /**
-   * The decode threads. A decode that passes its deadline is not stopped, because
-   * BitmapFactory does not stop on an interrupt. Its result is dropped.
+   * At most MAX_DECODES decodes run at one time. A decode that passes its
+   * deadline is not stopped, because BitmapFactory and MediaMetadataRetriever
+   * do not stop on an interrupt. It keeps its slot until it really ends, so a
+   * peer that sends slow files cannot start more decodes than the cap.
    */
-  private val thumbPool = Executors.newCachedThreadPool { r -> Thread(r, "daak-thumb").apply { isDaemon = true } }
+  private val decodeGate = DecodeGate(MAX_DECODES)
+
+  /** A fixed pool the size of the cap. It has no queue: a full pool rejects. */
+  private val thumbPool = ThreadPoolExecutor(
+      MAX_DECODES, MAX_DECODES, 0L, TimeUnit.MILLISECONDS, SynchronousQueue(),
+      { r -> Thread(r, "daak-thumb").apply { isDaemon = true } },
+      ThreadPoolExecutor.AbortPolicy())
 
   /**
    * A JPEG thumbnail of `path` in `<cacheDir>/thumbs`, as a `file://` URI, or
@@ -232,12 +245,21 @@ class DaakShareModule(private val ctx: ReactApplicationContext) : NativeDaakShar
    * path is user data.
    */
   override fun makeThumbnail(path: String, promise: Promise) {
+    // At the cap, resolve null at once: the UI shows the tile.
+    if (!decodeGate.tryEnter()) return promise.resolve(null)
+    val job = try {
+      thumbPool.submit(Callable {
+        try { thumbnail(path) } finally { decodeGate.leave() }
+      })
+    } catch (_: RejectedExecutionException) {
+      decodeGate.leave()
+      return promise.resolve(null)
+    }
     thread(name = "daak-thumb-wait") {
-      val job = thumbPool.submit(Callable { thumbnail(path) })
       val result = try {
         job.get(5, TimeUnit.SECONDS)
       } catch (_: Throwable) {
-        job.cancel(true)
+        // The decode keeps its slot until it ends (see decodeGate).
         null
       }
       promise.resolve(result)
@@ -307,7 +329,9 @@ class DaakShareModule(private val ctx: ReactApplicationContext) : NativeDaakShar
   private fun decodePoster(file: File): Bitmap? {
     val retriever = MediaMetadataRetriever()
     try {
-      retriever.setDataSource(file.path)
+      // A file descriptor, not a path: the extractor gets only the bytes of
+      // this one file and no path to resolve a reference to another file from.
+      FileInputStream(file).use { retriever.setDataSource(it.fd) }
       val w = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
       val h = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
       if (ThumbPath.tooLarge(w, h)) return null

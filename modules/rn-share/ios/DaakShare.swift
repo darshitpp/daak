@@ -747,27 +747,57 @@ enum DaakThumb {
   static let maxSide = 256
   /// A decode that takes longer than this resolves null.
   static let deadline: TimeInterval = 5
+  /// At most this count of decodes run at one time, also after a deadline.
+  static let maxDecodes = 3
   private static let queue = DispatchQueue(
     label: "dev.darshit.daak.thumb", qos: .utility, attributes: .concurrent)
+  /// The deadline timers. A serial queue of its own, so a busy decode queue
+  /// cannot make a deadline late. It also guards each Job.
+  private static let timerQueue = DispatchQueue(label: "dev.darshit.daak.thumb.deadline")
+  /// One slot for each decode that runs. A decode that passes its deadline
+  /// keeps its slot until it really ends, because ImageIO does not stop.
+  private static let gate = DispatchSemaphore(value: maxDecodes)
 
   enum Kind { case image, video }
 
-  /// Calls `done` once: with the result, or with nil at the deadline.
-  static func make(_ path: String, done: @escaping (String?) -> Void) {
-    let lock = NSLock()
+  /// The state of one call. Read and write it on timerQueue only.
+  final class Job {
     var settled = false
-    let finish: (String?) -> Void = { result in
-      lock.lock()
-      let first = !settled
-      settled = true
-      lock.unlock()
-      if first { done(result) }
-    }
-    queue.asyncAfter(deadline: .now() + deadline) { finish(nil) }
-    queue.async { render(path, done: finish) }
+    var generator: AVAssetImageGenerator?
   }
 
-  private static func render(_ path: String, done: @escaping (String?) -> Void) {
+  /// Calls `done` once: with the result, or with nil at the deadline. At the
+  /// cap, it calls `done(nil)` at once and starts no decode.
+  static func make(_ path: String, done: @escaping (String?) -> Void) {
+    guard gate.wait(timeout: .now()) == .success else { return done(nil) }
+    let job = Job()
+    let finish: (String?) -> Void = { result in
+      let first: Bool = timerQueue.sync {
+        let first = !job.settled
+        job.settled = true
+        return first
+      }
+      if first { done(result) }
+    }
+    timerQueue.asyncAfter(deadline: .now() + deadline) {
+      // The video decode stops here. An image decode runs to its end.
+      job.generator?.cancelAllCGImageGeneration()
+      job.generator = nil
+      let first = !job.settled
+      job.settled = true
+      if first { done(nil) }
+    }
+    queue.async {
+      render(path, job: job) { result in
+        finish(result)
+        // The decode really ends here, so its slot goes back.
+        gate.signal()
+      }
+    }
+  }
+
+  /// Calls `done` exactly once, when the decode really ends.
+  private static func render(_ path: String, job: Job, done: @escaping (String?) -> Void) {
     let fm = FileManager.default
     guard let file = resolve(path),
           let attrs = try? fm.attributesOfItem(atPath: file.path),
@@ -791,7 +821,7 @@ enum DaakThumb {
       guard size <= maxImageBytes, let image = decodeImage(file) else { return done(nil) }
       done(write(image, to: out))
     case .video:
-      decodePoster(file) { image in done(image.flatMap { write($0, to: out) }) }
+      decodePoster(file, job: job) { image in done(image.flatMap { write($0, to: out) }) }
     }
   }
 
@@ -893,10 +923,23 @@ enum DaakThumb {
   }
 
   /// The poster frame of a video. AVFoundation runs it off the main thread.
-  private static func decodePoster(_ url: URL, done: @escaping (CGImage?) -> Void) {
-    let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+  private static func decodePoster(_ url: URL, job: Job, done: @escaping (CGImage?) -> Void) {
+    // forbidAll: a QuickTime reference movie cannot make AVFoundation read
+    // another file. The default allows a local-to-local reference, and that
+    // file is not under the path check.
+    let asset = AVURLAsset(url: url, options: [
+      AVURLAssetReferenceRestrictionsKey: AVAssetReferenceRestrictions.forbidAll.rawValue,
+    ])
+    let generator = AVAssetImageGenerator(asset: asset)
     generator.appliesPreferredTrackTransform = true
     generator.maximumSize = CGSize(width: maxSide, height: maxSide)
+    // The deadline can cancel the generator only after it is in the job.
+    let late: Bool = timerQueue.sync {
+      if job.settled { return true }
+      job.generator = generator
+      return false
+    }
+    if late { return done(nil) }
     generator.generateCGImageAsynchronously(for: .zero) { image, _, _ in
       // The closure holds the generator until the frame is ready.
       _ = generator

@@ -37,6 +37,40 @@ static dispatch_queue_t DaakThumbQueue(void) {
   return queue;
 }
 
+// At most this count of decodes run at one time, also after a deadline.
+static const long kThumbMaxDecodes = 3;
+
+// The deadline timers. A serial queue of its own, so a busy decode queue cannot
+// make a deadline late. It also guards each DaakThumbJob.
+static dispatch_queue_t DaakThumbTimerQueue(void) {
+  static dispatch_queue_t queue;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    queue = dispatch_queue_create("dev.darshit.daak.thumb.deadline", DISPATCH_QUEUE_SERIAL);
+  });
+  return queue;
+}
+
+// One slot for each decode that runs. A decode that passes its deadline keeps
+// its slot until it really ends, because ImageIO does not stop.
+static dispatch_semaphore_t DaakThumbGate(void) {
+  static dispatch_semaphore_t gate;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    gate = dispatch_semaphore_create(kThumbMaxDecodes);
+  });
+  return gate;
+}
+
+// The state of one call. Read and write it on DaakThumbTimerQueue only.
+@interface DaakThumbJob : NSObject
+@property(nonatomic) BOOL settled;
+@property(nonatomic, strong, nullable) AVAssetImageGenerator *generator;
+@end
+
+@implementation DaakThumbJob
+@end
+
 // realpath(3) of an existing path, or nil.
 static NSString *DaakRealPath(NSString *path) {
   char buf[PATH_MAX];
@@ -146,7 +180,8 @@ static NSString *DaakThumbWrite(CGImageRef image, NSURL *out) {
   return ok ? out.absoluteString : nil;
 }
 
-static void DaakThumbRender(NSString *path, void (^done)(NSString *_Nullable)) {
+// Calls `done` exactly once, when the decode really ends.
+static void DaakThumbRender(NSString *path, DaakThumbJob *job, void (^done)(NSString *_Nullable)) {
   NSFileManager *fm = NSFileManager.defaultManager;
   NSString *file = DaakThumbResolve(path);
   if (file == nil) return done(nil);
@@ -180,9 +215,21 @@ static void DaakThumbRender(NSString *path, void (^done)(NSString *_Nullable)) {
     return done(result);
   }
   // The poster frame of a video. AVFoundation runs it off the main thread.
-  AVAssetImageGenerator *generator = [AVAssetImageGenerator assetImageGeneratorWithAsset:[AVURLAsset URLAssetWithURL:url options:nil]];
+  // ForbidAll: a QuickTime reference movie cannot make AVFoundation read another
+  // file. The default allows a local-to-local reference, and that file is not
+  // under the path check.
+  NSDictionary *assetOptions = @{AVURLAssetReferenceRestrictionsKey : @(AVAssetReferenceRestrictionForbidAll)};
+  AVAssetImageGenerator *generator =
+      [AVAssetImageGenerator assetImageGeneratorWithAsset:[AVURLAsset URLAssetWithURL:url options:assetOptions]];
   generator.appliesPreferredTrackTransform = YES;
   generator.maximumSize = CGSizeMake(kThumbMaxSide, kThumbMaxSide);
+  // The deadline can cancel the generator only after it is in the job.
+  __block BOOL late = NO;
+  dispatch_sync(DaakThumbTimerQueue(), ^{
+    late = job.settled;
+    if (!late) job.generator = generator;
+  });
+  if (late) return done(nil);
   [generator generateCGImagesAsynchronouslyForTimes:@[ [NSValue valueWithCMTime:kCMTimeZero] ]
                                   completionHandler:^(CMTime requested, CGImageRef image, CMTime actual,
                                                       AVAssetImageGeneratorResult result, NSError *error) {
@@ -431,18 +478,33 @@ RCT_EXPORT_METHOD(pickDocuments : (BOOL)multiple resolve : (RCTPromiseResolveBlo
 // the extension tile. This never rejects and logs nothing, because a path is
 // user data. The work runs on a background queue; the method queue is main.
 RCT_EXPORT_METHOD(makeThumbnail : (NSString *)path resolve : (RCTPromiseResolveBlock)resolve reject : (RCTPromiseRejectBlock)reject) {
-  // One token: the first finish (the result or the deadline) takes it and
-  // resolves. A later finish finds no token and does nothing.
-  dispatch_semaphore_t token = dispatch_semaphore_create(1);
-  void (^finish)(NSString *_Nullable) = ^(NSString *_Nullable result) {
-    if (dispatch_semaphore_wait(token, DISPATCH_TIME_NOW) == 0) resolve(result ?: (id)[NSNull null]);
-  };
-  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, kThumbDeadlineSeconds * NSEC_PER_SEC), DaakThumbQueue(), ^{
-    finish(nil);
+  // At the cap, resolve null at once and start no decode.
+  if (dispatch_semaphore_wait(DaakThumbGate(), DISPATCH_TIME_NOW) != 0) {
+    resolve([NSNull null]);
+    return;
+  }
+  DaakThumbJob *job = [DaakThumbJob new];
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, kThumbDeadlineSeconds * NSEC_PER_SEC), DaakThumbTimerQueue(), ^{
+    // The video decode stops here. An image decode runs to its end.
+    [job.generator cancelAllCGImageGeneration];
+    job.generator = nil;
+    if (!job.settled) {
+      job.settled = YES;
+      resolve([NSNull null]);
+    }
   });
   dispatch_async(DaakThumbQueue(), ^{
     @autoreleasepool {
-      DaakThumbRender(path, finish);
+      DaakThumbRender(path, job, ^(NSString *_Nullable result) {
+        __block BOOL first = NO;
+        dispatch_sync(DaakThumbTimerQueue(), ^{
+          first = !job.settled;
+          job.settled = YES;
+        });
+        if (first) resolve(result ?: (id)[NSNull null]);
+        // The decode really ends here, so its slot goes back.
+        dispatch_semaphore_signal(DaakThumbGate());
+      });
     }
   });
 }
