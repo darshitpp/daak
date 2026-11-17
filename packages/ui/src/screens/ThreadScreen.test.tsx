@@ -432,7 +432,6 @@ describe('ThreadScreen', () => {
       { type: 'transfer.done', transferId: TID },
       { type: 'transfer.failed', transferId: TID, error: 'x' },
       { type: 'outbox.queued', deviceId: peer.deviceId, queued: 1 },
-      { type: 'device.presence', deviceId: peer.deviceId, presence: 'away' },
     ];
     for (const e of events) {
       const before = spy.mock.calls.length;
@@ -440,6 +439,13 @@ describe('ThreadScreen', () => {
       await settle();
       expect(spy.mock.calls.length).toBe(before + 1);
     }
+    // A device event changes the status from the live store. It does not
+    // read the thread again.
+    const before = spy.mock.calls.length;
+    emit(engine, { type: 'device.presence', deviceId: peer.deviceId, presence: 'away' });
+    await settle();
+    expect(screen.getByText('Away')).toBeTruthy();
+    expect(spy.mock.calls.length).toBe(before);
   });
 
   it('drops a slow older response that arrives after a newer one', async () => {

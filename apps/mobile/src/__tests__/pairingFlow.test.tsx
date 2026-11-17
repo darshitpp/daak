@@ -1084,11 +1084,17 @@ describe('the flow tells the shell that pairing is done', () => {
   });
 
   it('the toast reads Paired when the name is unknown', async () => {
-    jest.spyOn(engine, 'devices').mockResolvedValueOnce([]);
-    await renderWith({ onPaired: jest.fn() });
-    await toSas();
-    await fireEventAsync.press(screen.getByTestId('confirm'));
-    expect(await screen.findByText('Paired')).toBeTruthy();
+    // Every devices() read answers with no device. EngineProvider also reads
+    // the list (the live device store), so a one-time answer is not enough.
+    const devices = jest.spyOn(engine, 'devices').mockResolvedValue([]);
+    try {
+      await renderWith({ onPaired: jest.fn() });
+      await toSas();
+      await fireEventAsync.press(screen.getByTestId('confirm'));
+      expect(await screen.findByText('Paired')).toBeTruthy();
+    } finally {
+      devices.mockRestore();
+    }
   });
 
   it('pairing the same device a second time calls onPaired once for each confirm', async () => {

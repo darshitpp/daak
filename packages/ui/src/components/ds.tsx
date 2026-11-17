@@ -2,6 +2,7 @@ import React from 'react';
 import type { DeviceInfo } from '@daak/core';
 import { Pressable, Text, View, type ViewStyle } from 'react-native';
 import { colors, ui } from '../theme';
+import { deviceStatus } from '../state/store';
 export { Wordmark } from './Wordmark';
 
 /**
@@ -91,10 +92,11 @@ export interface PeerPresenceView {
 /**
  * The paired-device status word. `presence` wins over `online`: `away` has
  * `online === true` and must still read "Away". An engine without `presence`
- * keeps the old reading of `online`.
+ * keeps the old reading of `online`. A paired device with `online === false`
+ * reads "Not on this network" whatever its presence says (`deviceStatus`).
  */
 export function presenceOf(d: Pick<DeviceInfo, 'presence' | 'online'>): PeerPresenceView {
-  switch (d.presence) {
+  switch (d.presence === undefined ? undefined : deviceStatus(d)) {
     case 'online':
       return { tone: 'ok', label: 'On this network', rank: 0 };
     case 'away':

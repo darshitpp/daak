@@ -153,13 +153,12 @@ describe('DashboardScreen (Devices)', () => {
     expect(await screen.findByText('3 waiting')).toBeTruthy();
   });
 
-  it('refetches the list on device.presence', async () => {
+  // The live store applies the event. No second devices() read is needed.
+  it('shows the new status word on device.presence', async () => {
     const peer = dev('Pixel', 'online');
     const engine = fakeEngine([peer]);
-    const spy = jest.spyOn(engine, 'devices');
     mount(engine, { onOpenThread: jest.fn() });
     await screen.findByTestId('open-' + peer.deviceId);
-    spy.mockResolvedValue([{ ...peer, presence: 'away' }]);
     emit(engine, { type: 'device.presence', deviceId: peer.deviceId, presence: 'away' });
     expect(await screen.findByText('Away')).toBeTruthy();
   });
@@ -175,6 +174,8 @@ describe('DashboardScreen (Devices)', () => {
     mount(fakeEngine([dev('Pixel', 'online')]), { pendingShare: { fileCount: 2, hasText: true } });
     expect(await screen.findByText('Pick a device for what you shared')).toBeTruthy();
     expect(screen.getByText('2 files and a note are ready. Tap a device to send them.')).toBeTruthy();
+    // The live device list answers after the first render.
+    expect(await screen.findByText('Pixel')).toBeTruthy();
   });
 
   // Design renderDevices (index.html:1381-1397): each paired row shows the
@@ -247,10 +248,10 @@ describe('DashboardScreen (Devices)', () => {
     expect(await screen.findByText('No items yet')).toBeTruthy();
   });
 
-  // An older read must not overwrite a newer one. A transfer.done refresh
-  // answers before the first mount read does.
+  // An older read must not overwrite a newer one. The live store reads the
+  // list again on pairing.done. The second pairing.done read answers before
+  // the first one does.
   it('ignores an out-of-order refresh', async () => {
-    jest.useFakeTimers();
     const peer = dev('Pixel', 'online');
     const engine = fakeEngine([peer]);
     const pending: Array<(v: DeviceInfo[]) => void> = [];
@@ -258,32 +259,32 @@ describe('DashboardScreen (Devices)', () => {
       () => new Promise<DeviceInfo[]>((resolve) => { pending.push(resolve); }),
     );
     mount(engine, { onOpenThread: jest.fn() });
-    // transfer.done starts a second read after the debounce window.
-    emit(engine, { type: 'transfer.done', transferId: 'cc'.repeat(16) });
-    await act(async () => { jest.advanceTimersByTime(300); });
-    expect(pending).toHaveLength(2);
-    // The newer read answers first.
-    await act(async () => { pending[1]([dev('Pixel', 'away')]); });
-    // The older read answers last with the stale list.
     await act(async () => { pending[0]([peer]); });
+    emit(engine, { type: 'pairing.done', deviceId: peer.deviceId });
+    emit(engine, { type: 'pairing.done', deviceId: peer.deviceId });
+    expect(pending).toHaveLength(3);
+    // The newer read answers first.
+    await act(async () => { pending[2]([dev('Pixel', 'away')]); });
+    // The older read answers last with the stale list.
+    await act(async () => { pending[1]([peer]); });
     expect(screen.getByText('Away')).toBeTruthy();
-    jest.useRealTimers();
   });
 
   // A steady stream of item events clears the debounce timer again and again.
-  // The 2 s max wait makes the refresh run anyway.
+  // The 2 s max wait makes the row refresh run anyway. The device list is
+  // live, so the refresh reads the rows (listThread), not devices().
   it('refreshes at the max wait while item events keep arriving', async () => {
     jest.useFakeTimers();
     const peer = dev('Pixel', 'online');
     const engine = fakeEngine([peer]);
-    const spy = jest.spyOn(engine, 'devices');
+    const spy = jest.spyOn(engine, 'listThread');
     mount(engine, { onOpenThread: jest.fn() });
     await act(async () => { await Promise.resolve(); });
     expect(spy).toHaveBeenCalledTimes(1);
     // Ten events 250 ms apart: 2500 ms of stream. The 300 ms debounce never
     // fires, because each event clears it before it runs.
     for (let i = 0; i < 10; i++) {
-      emit(engine, { type: 'device.presence', deviceId: peer.deviceId, presence: 'away' });
+      emit(engine, { type: 'transfer.item', transferId: 'cc'.repeat(16), itemIndex: i, state: 'done' });
       await act(async () => { jest.advanceTimersByTime(250); });
     }
     expect(spy.mock.calls.length).toBeGreaterThanOrEqual(2);
@@ -300,9 +301,9 @@ describe('DashboardScreen (Devices)', () => {
       .mockRejectedValueOnce(new Error('read failed'));
     mount(engine, { onOpenThread: jest.fn() });
     expect(await screen.findByText('old.pdf')).toBeTruthy();
-    // The device leaves the list.
+    // The pairing goes. The live store drops it at once.
     devices.mockResolvedValue([]);
-    emit(engine, { type: 'device.presence', deviceId: peer.deviceId, presence: 'away' });
+    emit(engine, { type: 'pairing.revoked', deviceId: peer.deviceId });
     await waitFor(() => expect(screen.queryByText('old.pdf')).toBeNull());
     // The same peer pairs again and the fresh read rejects.
     devices.mockResolvedValue([peer]);
@@ -324,7 +325,7 @@ describe('DashboardScreen (Devices)', () => {
     expect(screen.getByText(whenLabel(at))).toBeTruthy();
     // Fake timers, so the debounce advances with no real wait.
     jest.useFakeTimers();
-    emit(engine, { type: 'device.presence', deviceId: peer.deviceId, presence: 'away' });
+    emit(engine, { type: 'transfer.done', transferId: 'cc'.repeat(16) });
     await act(async () => { jest.advanceTimersByTime(300); });
     expect(list).toHaveBeenCalledTimes(2);
     expect(screen.getByText('Q3-report.pdf')).toBeTruthy();
@@ -395,9 +396,13 @@ describe('DashboardScreen pending share Cancel', () => {
     const first = mount(fakeEngine([dev('Pixel', 'online')]), { pendingShare: share });
     expect(await screen.findByTestId('pending-share')).toBeTruthy();
     expect(screen.queryByTestId('cancel-share')).toBeNull();
+    // The live device list answers after the first render. Wait for it, so
+    // no update lands after the test.
+    await screen.findByText('Pixel');
     first.unmount();
     mount(fakeEngine([dev('Pixel', 'online')]), { pendingShare: share, onCancelShare });
     fireEvent.press(await screen.findByTestId('cancel-share'));
+    await screen.findByText('Pixel');
     expect(onCancelShare).toHaveBeenCalledTimes(1);
   });
 

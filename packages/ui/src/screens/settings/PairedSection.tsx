@@ -1,26 +1,21 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { Text, View } from 'react-native';
-import type { DaakEvent, DeviceInfo } from '@daak/core';
+import type { DeviceInfo } from '@daak/core';
 import { useEngine } from '../../EngineContext';
 import { Sheet } from '../../components/Sheet';
 import { useToast } from '../../components/Toast';
 import { Avatar, Btn, Empty, Note, Section, Status, byPresence, deviceLabel, presenceOf } from '../../components/ds';
 import { ui } from '../../theme';
-
-const REFRESH_ON: ReadonlySet<DaakEvent['type']> = new Set<DaakEvent['type']>([
-  'device.state',
-  'device.discovered',
-  'device.presence',
-  'pairing.done',
-  'pairing.revoked',
-]);
+import { useDevices } from '../../state/store';
 
 // A failure only. A success is the toast "{name} unpaired".
 type Feedback = { title: string; body: string } | null;
 
 /**
  * The paired devices, each with Remove. A device that is not on the network is
- * listed too (the engine returns it as `offline`), so it can be removed.
+ * listed too (the engine returns it as `offline`), so it can be removed. The
+ * list is the live store (`useDevices`). The engine sends `pairing.revoked`
+ * after a revoke, and the store drops the pairing.
  *
  * This component calls `revokePairing` itself and waits for the answer. The
  * host hook `onUnpair` runs after a success and must not revoke again.
@@ -28,26 +23,10 @@ type Feedback = { title: string; body: string } | null;
 export function PairedSection({ onUnpair }: { onUnpair?: (d: DeviceInfo) => void }) {
   const engine = useEngine();
   const toast = useToast();
-  const [devices, setDevices] = useState<DeviceInfo[]>([]);
+  const devices = useDevices().filter((d) => d.paired === true).sort(byPresence);
   const [target, setTarget] = useState<DeviceInfo | null>(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<Feedback>(null);
-
-  const refresh = useCallback(() => {
-    void engine.devices().then(
-      (list) => setDevices(list.filter((d) => d.paired === true).sort(byPresence)),
-      // A list that cannot be read keeps the last one. Remove stays honest:
-      // the engine answers the revoke itself.
-      () => {},
-    );
-  }, [engine]);
-
-  useEffect(() => {
-    refresh();
-    return engine.on((e) => {
-      if (REFRESH_ON.has(e.type)) refresh();
-    });
-  }, [engine, refresh]);
 
   const confirm = async () => {
     const d = target;
@@ -59,7 +38,6 @@ export function PairedSection({ onUnpair }: { onUnpair?: (d: DeviceInfo) => void
       onUnpair?.(d);
       setNote(null);
       toast.show(`${deviceLabel(d)} unpaired`);
-      refresh();
     } catch (e) {
       setNote({
         title: 'Unpair did not work',

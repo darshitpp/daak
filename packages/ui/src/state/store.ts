@@ -1,4 +1,5 @@
-import type { DaakEvent, DeviceInfo, InboxEntry } from '@daak/core';
+import React, { createContext, useContext, useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import type { DaakEngine, DaakEvent, DeviceInfo, InboxEntry } from '@daak/core';
 
 export type AppMode = 'popover' | 'dashboard';
 
@@ -214,4 +215,133 @@ export function reduceUiState(state: UiState, event: UiAction): UiState {
     default:
       return state;
   }
+}
+
+/**
+ * The status word of a device. `device.state` says whether a path exists, and
+ * it wins: a device with `online` false shows offline whatever its presence
+ * says. A device with no presence (an unpaired one) that is not discovered
+ * shows offline. Otherwise the presence shows, or online for an unpaired
+ * device on the LAN.
+ */
+export function deviceStatus(d: Pick<DeviceInfo, 'online' | 'presence'>): 'online' | 'away' | 'offline' {
+  if (d.online === false || d.presence === 'offline') return 'offline';
+  if (d.presence === undefined) return d.online === true ? 'online' : 'offline';
+  return d.presence;
+}
+
+interface LiveDevices {
+  devices: DeviceInfo[];
+  /** True after the first `engine.devices()` answer. */
+  loaded: boolean;
+  /** The message of the newest `engine.devices()` rejection. Empty after a success. */
+  error: string;
+}
+
+const LiveCtx = createContext<LiveDevices | null>(null);
+
+// These events can change `paired`, which no device event carries.
+const REFETCH_ON: ReadonlySet<DaakEvent['type']> = new Set<DaakEvent['type']>(['pairing.done']);
+
+// The device that a device event names. A discovery event adds its device, but
+// it carries no `paired`, so a new id also reads the list again.
+const deviceIdOf = (e: DaakEvent): string | undefined =>
+  e.type === 'device.state' || e.type === 'device.presence'
+    ? e.deviceId
+    : e.type === 'device.discovered' ? e.device.deviceId : undefined;
+
+/**
+ * The one live device list for every screen. It subscribes to the engine
+ * once. The first value comes from `engine.devices()`, and the events update
+ * it through `reduceUiState`. An event that arrives before the first answer
+ * is kept and applied after it. `EngineProvider` mounts this provider, so
+ * every screen under the engine sits under it.
+ */
+export function UiStateProvider({ engine, children }: { engine: DaakEngine; children: React.ReactNode }) {
+  const [state, dispatch] = useReducer(reduceUiState, initialUiState);
+  const [loaded, setLoaded] = useState(false);
+  const [error, setError] = useState('');
+  // The device ids the store knows. A device event for another id is not
+  // applied: the reducer ignores it, and the provider reads the list again.
+  const known = useRef<Set<string>>(new Set());
+  known.current = new Set(state.devices.map((d) => d.deviceId));
+
+  useEffect(() => {
+    let alive = true;
+    let first = true;
+    let held: DaakEvent[] = [];
+    // Only the newest read may write. An older answer that arrives late is stale.
+    let generation = 0;
+    let reading = false;
+    const apply = (e: DaakEvent) => {
+      dispatch(e);
+      const id = deviceIdOf(e);
+      // A device the first read missed (the engine was still starting) is read
+      // again. The reducer does not apply a state or presence event for it.
+      if (REFETCH_ON.has(e.type) || (id !== undefined && !known.current.has(id) && !reading)) read();
+    };
+    const settleFirst = () => {
+      if (!first) return;
+      first = false;
+      const events = held;
+      held = [];
+      events.forEach(apply);
+    };
+    const read = () => {
+      const gen = ++generation;
+      reading = true;
+      void engine.devices().then(
+        (devices) => {
+          if (!alive || gen !== generation) return;
+          reading = false;
+          // The next render sets the same ids. A held event checks them now.
+          for (const d of devices) known.current.add(d.deviceId);
+          dispatch({ type: 'devices.loaded', devices });
+          setError('');
+          setLoaded(true);
+          settleFirst();
+        },
+        (e: unknown) => {
+          if (!alive || gen !== generation) return;
+          reading = false;
+          setError(e instanceof Error ? e.message : 'the engine did not answer with a device list');
+          settleFirst();
+        },
+      );
+    };
+    read();
+    const off = engine.on((e) => {
+      if (first) held.push(e);
+      else apply(e);
+    });
+    return () => {
+      alive = false;
+      off();
+    };
+  }, [engine]);
+
+  const value = useMemo(() => ({ devices: state.devices, loaded, error }), [state.devices, loaded, error]);
+  return React.createElement(LiveCtx.Provider, { value }, children);
+}
+
+function useLive(): LiveDevices {
+  const live = useContext(LiveCtx);
+  if (!live) throw new Error('useDevices must be used inside <EngineProvider>');
+  return live;
+}
+
+/** Every device the engine knows, live. */
+export function useDevices(): DeviceInfo[] {
+  return useLive().devices;
+}
+
+/** One device, live. Undefined before the first read and for an unknown id. */
+export function useDevice(id: string): DeviceInfo | undefined {
+  return useLive().devices.find((d) => d.deviceId === id);
+}
+
+/** Whether the first read answered, and the newest read error. */
+export function useDevicesLoad(): { loaded: boolean; error: string } {
+  const { loaded, error } = useLive();
+  return { loaded, error };
 }

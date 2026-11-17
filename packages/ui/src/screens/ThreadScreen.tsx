@@ -23,6 +23,7 @@ import type { InboxActions } from '../inbox-actions';
 import { colors, control, ui } from '../theme';
 import { humanBytes } from './quarantine-facts';
 import { useTransferSpeed } from '../state/speed';
+import { deviceStatus, useDevice, useDevicesLoad } from '../state/store';
 import { itemPercents } from '../state/progress';
 import { EMPTY_THREAD, itemKey, mergeThread, prependOlder, type ThreadView } from './thread-merge';
 import { folderPlaces, groupThread, savedLine, type FolderRow } from './thread-groups';
@@ -33,17 +34,14 @@ const MAX_CHIPS = 3;
 // How near the bottom (in points) still counts as "reading the newest items".
 const NEAR_BOTTOM = 80;
 // Events that can change this thread. transfer.item and transfer.done carry no
-// peer id, so any of them refetches (spec 5.1 "Events").
+// peer id, so any of them refetches (spec 5.1 "Events"). The device and its
+// status come from the live store (`useDevice`), not from a refetch.
 const REFETCH_ON: ReadonlySet<DaakEvent['type']> = new Set<DaakEvent['type']>([
   'transfer.item',
   'transfer.done',
   'transfer.failed',
   'inbox.received',
   'outbox.queued',
-  'device.state',
-  'device.presence',
-  'pairing.done',
-  'pairing.revoked',
 ]);
 
 const base = (p: string): string => p.split(/[\\/]/).pop() ?? p;
@@ -309,11 +307,19 @@ export function ThreadScreen({
   const engine = useEngine();
   const toast = useToast();
   const { height: windowHeight } = useWindowDimensions();
-  const [device, setDevice] = useState<DeviceInfo | null | undefined>(undefined);
+  // A device that the engine lists but has not paired is "not paired": the
+  // engine refuses a send to it. Undefined until the store has its first list.
+  const liveDevice = useDevice(peerDeviceId);
+  const devicesLoad = useDevicesLoad();
+  const device: DeviceInfo | null | undefined = !devicesLoad.loaded
+    ? undefined
+    : liveDevice !== undefined && liveDevice.paired === true ? liveDevice : null;
+  // The thread read error, or else the device list error before the first list.
+  const [threadError, setLoadError] = useState('');
+  const loadError = threadError !== '' ? threadError : devicesLoad.loaded ? '' : devicesLoad.error;
   const [thread, setThread] = useState<ThreadView>(EMPTY_THREAD);
   const [summaries, setSummaries] = useState<TransferSummary[]>([]);
   const [progress, setProgress] = useState<Record<string, { done: number; total: number }>>({});
-  const [loadError, setLoadError] = useState('');
   const [paging, setPaging] = useState(false);
   const [text, setText] = useState(initialText);
   const [files, setFiles] = useState<string[]>(initialFiles);
@@ -376,19 +382,14 @@ export function ThreadScreen({
   const load = useCallback(async () => {
     const mine = ++seq.current;
     try {
-      const [page, all, devs] = await Promise.all([
+      const [page, all] = await Promise.all([
         engine.listThread(peerDeviceId, { limit: PAGE }),
         engine.listTransfers({ peerDeviceId, state: 'active' }),
-        engine.devices(),
       ]);
       // A newer request started after this one. Its answer wins.
       if (!alive.current || mine !== seq.current) return;
       setThread((prev) => mergeThread(prev, page));
       setSummaries(all);
-      // A device that the engine lists but has not paired is "not paired":
-      // the engine refuses a send to it.
-      const found = devs.find((d) => d.deviceId === peerDeviceId);
-      setDevice(found !== undefined && found.paired === true ? found : null);
       setLoadError('');
     } catch (e) {
       if (alive.current && mine === seq.current) setLoadError(errText(e, 'the engine did not answer'));
@@ -921,7 +922,7 @@ export function ThreadScreen({
   const placesOf = (r: FolderRow) =>
     folderPlaces(r.children, library === undefined || isMedia === undefined ? 0 : r.children.filter((c) => isMedia(c.name ?? '')).length);
   const openFolder = folderKey === null ? undefined : rows.find((r): r is FolderRow => r.kind === 'folder' && r.key === folderKey);
-  const offline = device != null && device.presence === 'offline';
+  const offline = device != null && device.presence !== undefined && deviceStatus(device) === 'offline';
 
   // The progress of each transfer on the page. The `transfer.progress` event
   // has no item index, so the percent of a file comes from the bytes of the
