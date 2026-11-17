@@ -63,6 +63,8 @@ export const ui = StyleSheet.create({
   appbarTitle: { flex: 1, fontSize: type.xl, fontWeight: '600', color: colors.fg },
 
   stack: { gap: spacing.md },
+  flex1: { flex: 1 },
+  footer: { padding: spacing.lg, gap: spacing.sm },
   stackSm: { gap: spacing.sm },
   row: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
   rowTop: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.md },

@@ -2,7 +2,7 @@ import React from 'react';
 import { StyleSheet } from 'react-native';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { act, renderAsync, screen, waitFor, fireEventAsync } from '@testing-library/react-native';
+import { act, renderAsync, screen, waitFor, fireEventAsync, within } from '@testing-library/react-native';
 import type { DaakEngine, DaakEvent } from '@daak/core';
 import { AppShell, EngineProvider, ToastProvider } from '@daak/ui';
 import {
@@ -170,6 +170,10 @@ describe('QR pairing is reachable from the app shell', () => {
 
     expect(screen.getByText('They match')).toBeTruthy();
     expect(screen.getByText('Does not match')).toBeTruthy();
+    // The layout changed: both buttons sit in the footer, after the scroll area.
+    const footer = screen.getByTestId('pairing-footer');
+    expect(within(footer).getByTestId('confirm')).toBeTruthy();
+    expect(within(footer).getByTestId('reject')).toBeTruthy();
   });
 
   it('confirms the pending pairing for the scanned peer when the user says it matches', async () => {
@@ -354,6 +358,7 @@ describe('the pairing flow uses the words of the design', () => {
     await fireEventAsync.press(screen.getByTestId('pair-why-toggle'));
     expect(screen.getByText('If both screens show 004 217, only your two devices are in the room.')).toBeTruthy();
     expect(screen.getByText('Does not match')).toBeTruthy();
+    expect(within(screen.getByTestId('pairing-footer')).getByTestId('confirm')).toBeTruthy();
     expect(screen.queryByText('Finish pairing')).toBeNull();
     // "They match" is the confirm. The event named the peer, so the id is known.
     const confirmPairing = jest.spyOn(engine, 'confirmPairing');

@@ -446,12 +446,6 @@ export function PairingScreen({
           ) : null}
         </View>
       ) : null}
-      {sas && onConfirm ? (
-        <Btn variant="primary" block testID="confirm" label="They match" onPress={onConfirm} />
-      ) : null}
-      {sas && onReject ? (
-        <Btn variant="quiet" block testID="reject" label="Does not match" onPress={onReject} />
-      ) : null}
       {error && !showCode ? (
         <View style={ui.stackSm}>
           {/* The host reads no code. Its failure is "could not make the code".
@@ -478,13 +472,37 @@ export function PairingScreen({
       <Text style={ui.hint}>Both devices need to be on the same Wi-Fi.</Text>
     </>
   );
-  if (embedded) return <View style={ui.stack}>{body}</View>;
+  // The footer is out of the scroll area, so a small screen keeps both buttons
+  // in view. It exists only with a check number on screen.
+  const footer =
+    sas && (onConfirm || onReject) ? (
+      <View style={ui.footer} testID="pairing-footer">
+        <Text style={ui.hint}>
+          {role === 'host'
+            ? 'Last step. Read this number to the other person. Wait for them to tap They match, then tap They match here.'
+            : 'Last step. If both screens show this number, tap They match.'}
+        </Text>
+        {onConfirm ? <Btn variant="primary" block testID="confirm" label="They match" onPress={onConfirm} /> : null}
+        {onReject ? <Btn variant="quiet" block testID="reject" label="Does not match" onPress={onReject} /> : null}
+      </View>
+    ) : null;
+  if (embedded) {
+    return (
+      <View style={ui.stack}>
+        {body}
+        {footer}
+      </View>
+    );
+  }
   return (
     <View style={ui.screen}>
       <View style={ui.appbar}>
         <Text style={ui.appbarTitle}>Pair a device</Text>
       </View>
-      <ScrollView contentContainerStyle={ui.pad}>{body}</ScrollView>
+      <ScrollView style={ui.flex1} contentContainerStyle={ui.pad}>
+        {body}
+      </ScrollView>
+      {footer}
     </View>
   );
 }
