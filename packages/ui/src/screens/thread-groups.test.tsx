@@ -108,6 +108,18 @@ describe('folderState', () => {
     expect(folderState([child('a', { ...out('canceled'), state: 'failed' })])).toBe('stopped');
   });
 
+  // Task 3: the engine writes `active` on the sender row. An outgoing child has
+  // no item row, so it reads `pending`, and the transfer state decides.
+  it('an outgoing group with an active transfer shows sending', () => {
+    const out = { direction: 'out' as const, transferState: 'active', state: 'pending' as const };
+    expect(folderState([child('a', out), child('b', out)])).toBe('sending');
+  });
+
+  it('with queued it shows waiting', () => {
+    const out = { direction: 'out' as const, transferState: 'queued', state: 'pending' as const };
+    expect(folderState([child('a', out), child('b', out)])).toBe('waiting');
+  });
+
   // The engine derives `receiving` for an inbound row with no item row, but a
   // `pending` inbound row is not "waiting to send".
   it('calls an inbound pending child receiving', () => {

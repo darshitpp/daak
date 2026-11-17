@@ -2543,7 +2543,7 @@ impl Engine {
         paths: Vec<Option<PathBuf>>,
     ) -> Result<[u8; 16]> {
         let transfer_id = manifest.payload_id;
-        send_secure_with(
+        let r = send_secure_with(
             &self.sessions,
             peer_device_id,
             &manifest,
@@ -2552,8 +2552,15 @@ impl Engine {
             &self.db,
             resume_wait_for(&self.peer_versions, &peer_device_id),
         )
-        .await?;
-        Ok(transfer_id)
+        .await;
+        if r.is_err() {
+            // A direct send has no retry, so a row that this send marked
+            // active must not stay active.
+            let _ = self
+                .db
+                .set_transfer_state_from(&transfer_id, &["active"], "failed");
+        }
+        r.map(|()| transfer_id)
     }
 
     /// Queue a send with no online peer present; the worker drains it on reconnect.
@@ -3598,6 +3605,13 @@ async fn send_on_session<T: crate::net::FrameTransport + Send>(
     // The same sum the receiver writes to the row. One sum, not a second one.
     let total: u64 = manifest.binary_items().filter_map(|i| i.size).sum();
     let mut gate = ProgressGate::new(0, total, PROGRESS_INTERVAL, std::time::Instant::now());
+    // The session handshake is done, and no chunk is sent yet. The receiver
+    // writes `active` on its own row at this point too. Only a waiting row
+    // moves: a canceled, done, or failed row keeps its state. A direct send
+    // may have no row, and then the UPDATE matches nothing. A failed attempt
+    // settles the row: the drain writes paused or failed, `Engine::send_secure`
+    // writes failed, and a start resets a killed send to queued.
+    let _ = db.set_transfer_state_from(&transfer_id, &["queued", "paused"], "active");
     // On a resume, the first progress value is the bytes that the receiver
     // already holds. So the bar starts there and not at 0.
     let r = crate::transfer::send_transfer_resuming(&mut s.conn, manifest, paths, resume, |n| {

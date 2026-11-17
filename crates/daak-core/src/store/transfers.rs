@@ -245,6 +245,24 @@ impl Db {
         Ok(n > 0)
     }
 
+    // Set the state only when the row is in one of `from`. The sender uses it
+    // for `active`: a cancel, a done row, or a failed row must not read active
+    // again. True only when the write matched.
+    pub fn set_transfer_state_from(&self, id: &[u8; 16], from: &[&str], to: &str) -> Result<bool> {
+        let marks = vec!["?"; from.len()].join(",");
+        let sql = format!(
+            "UPDATE transfers SET state = ?, updated_at = ?
+              WHERE transfer_id = ? AND state IN ({marks})"
+        );
+        let mut params: Vec<rusqlite::types::Value> =
+            vec![to.to_string().into(), now().into(), id.to_vec().into()];
+        params.extend(from.iter().map(|s| s.to_string().into()));
+        let n = self
+            .conn()
+            .execute(&sql, rusqlite::params_from_iter(params))?;
+        Ok(n > 0)
+    }
+
     // Close the open outbound transfers of one peer. The pairing is revoked,
     // so these sends can never move: the outbox rows are gone. The rows stay
     // as history and read canceled with one l. Final rows, inbound rows, and

@@ -1434,6 +1434,46 @@ describe('ThreadScreen progress in the bubbles', () => {
     expect(nowOf(0)).toBe(100);
   });
 
+  // Task 3: the engine now writes `active` on the sender row. These pin what
+  // the bubble draws for each sender state.
+  it('an active row at 0 bytes shows no NaN', async () => {
+    const engine = fakeEngine([peer]);
+    jest.spyOn(engine, 'listThread').mockResolvedValue(threadPage(files3()));
+    jest.spyOn(engine, 'listTransfers').mockResolvedValue([summary({ bytesDone: 0, bytesTotal: 0 })]);
+    mount(engine);
+    await screen.findByText('f0.bin');
+    progress(engine, 0, 0);
+    await waitFor(() => expect(nowOf(0)).toBe(0));
+    expect(screen.queryByText(/NaN/)).toBeNull();
+    expect(screen.getAllByText('0%').length).toBe(3);
+  });
+
+  it('an active row at 100 percent shows 100', async () => {
+    const engine = fakeEngine([peer]);
+    jest.spyOn(engine, 'listThread').mockResolvedValue(threadPage(files3()));
+    mount(engine);
+    await screen.findByText('f0.bin');
+    progress(engine, 30 * MIB);
+    await waitFor(() => expect(nowOf(2)).toBe(100));
+    expect(nowOf(0)).toBe(100);
+    expect(nowOf(1)).toBe(100);
+    expect(screen.getAllByText('100%').length).toBe(3);
+  });
+
+  it.each(['queued', 'paused', 'failed', 'done'])('a send row in %s shows no bar', async (transferState) => {
+    const engine = fakeEngine([peer]);
+    jest.spyOn(engine, 'listThread').mockResolvedValue(threadPage(files3({ transferState })));
+    jest.spyOn(engine, 'listTransfers').mockResolvedValue([
+      summary({ state: transferState, bytesDone: 5 * MIB, bytesTotal: 30 * MIB }),
+    ]);
+    mount(engine);
+    await screen.findByText('f0.bin');
+    await settle();
+    expect(fillOf(0)).toBeNull();
+    expect(fillOf(1)).toBeNull();
+    expect(screen.queryByText(/%/)).toBeNull();
+  });
+
   it('a running receive does the same', async () => {
     const engine = fakeEngine([peer]);
     jest.spyOn(engine, 'listThread').mockResolvedValue(threadPage(files3({ direction: 'in', state: 'receiving' })));
