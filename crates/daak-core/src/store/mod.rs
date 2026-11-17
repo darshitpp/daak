@@ -151,6 +151,31 @@ impl Db {
             CREATE INDEX IF NOT EXISTS idx_devices_state ON devices(state);
             "#,
         )?;
+        // Spec section 15. Old and new databases get the column here, so the
+        // CREATE TABLE above does not name it.
+        add_column_if_missing(&mut self.conn(), "outbox", "first_dial_at", "INTEGER")?;
         Ok(())
     }
+}
+
+/// Add one nullable column to an existing table. The check and the ALTER run
+/// in one transaction, so a second run adds nothing. `table`, `column`, and
+/// `decl` are constants in the code, not user data.
+fn add_column_if_missing(
+    conn: &mut Connection,
+    table: &str,
+    column: &str,
+    decl: &str,
+) -> Result<()> {
+    let tx = conn.transaction()?;
+    let has = tx
+        .prepare(&format!(
+            "SELECT 1 FROM pragma_table_info('{table}') WHERE name = ?1"
+        ))?
+        .exists([column])?;
+    if !has {
+        tx.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {decl}"))?;
+    }
+    tx.commit()?;
+    Ok(())
 }

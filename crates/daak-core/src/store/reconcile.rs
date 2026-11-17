@@ -84,6 +84,7 @@ mod tests {
             state: "pending".into(),
             created_at: 0,
             updated_at: 0,
+            first_dial_at: None,
         }
     }
 

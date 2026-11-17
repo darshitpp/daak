@@ -3670,7 +3670,7 @@ struct DrainCtx<T = TcpConn> {
 pub(crate) const SEND_CONNECT_DEADLINE: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// A send fails for good this many seconds after its first dial (spec section
-/// 2). Until Task 4b adds `first_dial_at`, the drain counts from `created_at`.
+/// 2). The outbox column `first_dial_at` holds the first dial.
 pub(crate) const DELIVERY_LIMIT_SECS: i64 = 1_800;
 
 /// The error text of a send that reached the delivery limit.
@@ -3817,6 +3817,13 @@ fn held_leaf(item: &crate::store::transfers::ItemRow) -> Result<String> {
     }
 }
 
+/// True when a row with this first dial reached the delivery limit at `now`.
+/// `first_dial_at` is untrusted data from the database, so the subtraction
+/// saturates. `None` and a `now` before the first dial never expire.
+fn delivery_expired(now: i64, first_dial_at: Option<i64>) -> bool {
+    first_dial_at.is_some_and(|t| now.saturating_sub(t) >= DELIVERY_LIMIT_SECS)
+}
+
 /// Wait and retry, or give up. The one decision the retry path makes.
 /// Returns the transfers.state the row should now show: `paused` while it is
 /// still retrying (B2 -- a row in its retry wait is not terminal, and 'failed'
@@ -3839,8 +3846,7 @@ fn settle_failed_attempt(
     first_dial_at: Option<i64>,
     obs: Option<&Observability>,
 ) -> Result<Option<&'static str>> {
-    let expired = first_dial_at.is_some_and(|t| now.saturating_sub(t) >= DELIVERY_LIMIT_SECS);
-    let state = if expired {
+    let state = if delivery_expired(now, first_dial_at) {
         let won = db.mark_outbox_terminal_failed(id, DELIVERY_LIMIT_ERROR)?;
         won.then_some("failed")
     } else {
@@ -3871,12 +3877,14 @@ async fn drain_outbox_row<T: crate::net::FrameTransport + Send + 'static>(
         // peer (or a permanently bad file) retries forever and never leaves
         // 'failed'. Only write when this drain still OWNS the row; see the
         // None arm on settle_failed_attempt.
-        // Interim ruling: Task 4b moves the clock to `first_dial_at`.
+        // The clock counts from the first dial (spec section 15).
         let now = crate::manifest::now_ms() as i64 / 1000;
-        // A retry runs every 2 s. The trace line is rate-limited like the log.
-        let obs = retry_log_due(row.attempts).then_some(ctx.observability.as_ref());
+        // A retry runs every 2 s. A `paused` trace line is rate-limited like
+        // the log. The give-up line is always written.
+        let log = retry_log_due(row.attempts) || delivery_expired(now, row.first_dial_at);
+        let obs = log.then_some(ctx.observability.as_ref());
         if let Ok(Some(state)) =
-            settle_failed_attempt(db, &row.id, now, jitter, Some(row.created_at), obs)
+            settle_failed_attempt(db, &row.id, now, jitter, row.first_dial_at, obs)
         {
             // 3.3: a cancel or a revoke that lands during this drain already
             // wrote 'canceled'. Do not relabel it 'failed' or 'paused'.
@@ -4117,7 +4125,9 @@ async fn drain_outbox_row<T: crate::net::FrameTransport + Send + 'static>(
             }
             // At most one line for each 30 s of one row. The line holds a
             // short peer id and the error kind, not an address or a file name.
-            if retry_log_due(row.attempts) {
+            // The last attempt always logs.
+            let now = crate::manifest::now_ms() as i64 / 1000;
+            if retry_log_due(row.attempts) || delivery_expired(now, row.first_dial_at) {
                 tracing::warn!(
                     "outbox drain: send to {} failed (attempt {}): {}",
                     short_id(&row.peer_device_id),
@@ -5180,6 +5190,7 @@ mod tests {
             state: "pending".into(),
             created_at: 0,
             updated_at: 0,
+            first_dial_at: None,
         })
         .unwrap();
 
@@ -5205,6 +5216,7 @@ mod tests {
             state: "sending".into(),
             created_at: 0,
             updated_at: 0,
+            first_dial_at: None,
         })
         .unwrap();
         assert_eq!(
@@ -5962,8 +5974,8 @@ mod tests {
             )));
         assert!(db.mark_outbox_sending(&id).unwrap());
         let mut row = db.get_outbox(&id).unwrap().unwrap();
-        // The first dial was 30 minutes ago (interim: `created_at`).
-        row.created_at = crate::manifest::now_ms() as i64 / 1000 - DELIVERY_LIMIT_SECS;
+        // The first dial was 30 minutes ago.
+        row.first_dial_at = Some(crate::manifest::now_ms() as i64 / 1000 - DELIVERY_LIMIT_SECS);
         let (tx, mut rx) = broadcast::channel(64);
         drain_outbox_row(
             DrainCtx {
@@ -5991,6 +6003,91 @@ mod tests {
             "the give-up sends TransferFailed, got {seen:?}"
         );
         assert_eq!(db.get_transfer(&id).unwrap().unwrap().state, "failed");
+    }
+
+    /// Drain one claimed row against a dial that always fails. Returns the
+    /// trace lines of the drain.
+    async fn drain_refused(
+        db: &Arc<Db>,
+        staging: &Arc<Staging>,
+        row: OutboxRow,
+    ) -> Vec<crate::observability::TraceLine> {
+        let obs = Arc::new(Observability::default());
+        drain_outbox_row(
+            DrainCtx {
+                db: db.clone(),
+                staging: staging.clone(),
+                tx: broadcast::channel(64).0,
+                sessions: refusing_registry(),
+                wake: mpsc::channel(1).0.downgrade(),
+                observability: obs.clone(),
+                peer_versions: Arc::default(),
+            },
+            row,
+        )
+        .await;
+        obs.snapshot()
+    }
+
+    // Spec section 15: a row that waits in the queue does not use the limit.
+    // The clock starts at the first claim, not at `created_at`.
+    #[tokio::test]
+    async fn a_queued_row_does_not_use_the_limit() {
+        let db = Arc::new(Db::open_in_memory().unwrap());
+        db.migrate().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let staging = Arc::new(Staging::new(root.path().to_path_buf()));
+        let id = enqueued_file(&db, &staging);
+        let now = crate::manifest::now_ms() as i64 / 1000;
+        // The row waited in the queue for two limits before its first claim.
+        db.conn()
+            .execute(
+                "UPDATE outbox SET created_at = ?2 WHERE id = ?1",
+                rusqlite::params![&id[..], now - 2 * DELIVERY_LIMIT_SECS],
+            )
+            .unwrap();
+        let row = db.get_outbox(&id).unwrap().unwrap();
+        assert_eq!(row.first_dial_at, None, "a queued row has no clock");
+        assert!(db.mark_outbox_sending(&id).unwrap());
+        let row = db.get_outbox(&id).unwrap().unwrap();
+        assert!(row.first_dial_at.is_some_and(|t| t >= now));
+        drain_refused(&db, &staging, row).await;
+        assert_eq!(db.get_outbox(&id).unwrap().unwrap().state, "pending");
+        assert_eq!(db.get_transfer(&id).unwrap().unwrap().state, "paused");
+    }
+
+    // M1 (Task 4a review): the give-up always writes its trace line. Only the
+    // `paused` lines are rate-limited. Attempt 7 is not a multiple of 15, so
+    // a `paused` settle at attempt 7 writes no line.
+    #[tokio::test]
+    async fn a_give_up_always_records_its_trace_line() {
+        let settled = |lines: &[crate::observability::TraceLine], s: &str| {
+            lines
+                .iter()
+                .any(|l| l.message.ends_with(&format!("settled {s}")))
+        };
+        let db = Arc::new(Db::open_in_memory().unwrap());
+        db.migrate().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let staging = Arc::new(Staging::new(root.path().to_path_buf()));
+        let now = crate::manifest::now_ms() as i64 / 1000;
+
+        let id = enqueued_file(&db, &staging);
+        assert!(db.mark_outbox_sending(&id).unwrap());
+        let mut row = db.get_outbox(&id).unwrap().unwrap();
+        row.attempts = 7;
+        row.first_dial_at = Some(now - 60);
+        let lines = drain_refused(&db, &staging, row).await;
+        assert_eq!(db.get_outbox(&id).unwrap().unwrap().state, "pending");
+        assert!(!settled(&lines, "paused"), "a paused line is rate-limited");
+
+        assert!(db.mark_outbox_sending(&id).unwrap());
+        let mut row = db.get_outbox(&id).unwrap().unwrap();
+        row.attempts = 7;
+        row.first_dial_at = Some(now - DELIVERY_LIMIT_SECS);
+        let lines = drain_refused(&db, &staging, row).await;
+        assert_eq!(db.get_outbox(&id).unwrap().unwrap().state, "failed");
+        assert!(settled(&lines, "failed"), "the give-up line: {lines:?}");
     }
 
     /// The receiver reports only the FIRST failed item and AckMsg has room for
@@ -6135,6 +6232,7 @@ mod tests {
             state: "pending".into(),
             created_at: 0,
             updated_at: 0,
+            first_dial_at: None,
         })
         .unwrap();
 
@@ -6235,6 +6333,7 @@ mod tests {
             state: "sending".into(),
             created_at,
             updated_at: created_at,
+            first_dial_at: None,
         }
     }
 

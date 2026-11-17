@@ -84,6 +84,7 @@ pub fn enqueue(
         state: "pending".into(),
         created_at: now,
         updated_at: now,
+        first_dial_at: None,
     };
     // F4: the outbox table alone is not enough. A queued send is the one
     // transfer the user has NOT seen complete, so it is exactly the row the UI
@@ -206,10 +207,13 @@ impl OutboxWorker {
                     _ => db.due_outbox(now),
                 };
                 if let Ok(due) = due {
-                    for row in due {
+                    for mut row in due {
                         // Only the caller that won the pending->sending claim drains
                         // it, so two concurrent workers cannot deliver a row twice.
-                        if db.mark_outbox_sending(&row.id).unwrap_or(false) {
+                        if db.mark_outbox_sending_at(&row.id, now).unwrap_or(false) {
+                            // The claim wrote `now` only when the row had no
+                            // clock. Keep the copy equal to the stored value.
+                            row.first_dial_at.get_or_insert(now);
                             drain(row, waker.clone());
                         }
                     }
