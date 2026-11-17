@@ -28,6 +28,13 @@ export interface Spec extends TurboModule {
    * versionCode on Android. A module that cannot read them rejects.
    */
   appInfo(): Promise<string>;
+  /**
+   * iOS only. True when the build has the App Group
+   * (`group.dev.darshit.daak`). The notification content extension reads the
+   * thumbnail from the App Group only. A free-team build has none. Android
+   * does not implement it: JS never calls it there.
+   */
+  hasAppGroup?(): Promise<boolean>;
   addListener(eventName: string): void;
   removeListeners(count: number): void;
 }

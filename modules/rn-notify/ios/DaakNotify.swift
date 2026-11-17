@@ -203,6 +203,13 @@ final class DaakNotify: RCTEventEmitter {
     resolve(json)
   }
 
+  /// True when the build has the App Group. A free-team build has none, so
+  /// the JS host skips the notification thumbnail decode there.
+  @objc func hasAppGroup(_ resolve: @escaping RCTPromiseResolveBlock,
+                         reject: @escaping RCTPromiseRejectBlock) {
+    resolve(DaakNotifyActionFile.containerURL() != nil)
+  }
+
   @objc func cancel(_ id: String,
                     resolve: @escaping RCTPromiseResolveBlock,
                     reject: @escaping RCTPromiseRejectBlock) {
@@ -294,10 +301,13 @@ enum DaakNotifyActionFile {
   private static let appGroup = "group.dev.darshit.daak"
   private static let relativePath = "notify/pending-action.json"
 
+  /// The App Group container, or nil when the build has no App Group.
+  static func containerURL() -> URL? {
+    FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroup)
+  }
+
   static func peek() -> String {
-    let fm = FileManager.default
-    guard let container = fm.containerURL(forSecurityApplicationGroupIdentifier: appGroup)
-    else { return "" }
+    guard let container = containerURL() else { return "" }
     let final = container.appendingPathComponent(relativePath)
     guard let data = try? Data(contentsOf: final),
           let json = String(data: data, encoding: .utf8), !json.isEmpty
@@ -306,9 +316,7 @@ enum DaakNotifyActionFile {
   }
 
   static func clear() {
-    let fm = FileManager.default
-    guard let container = fm.containerURL(forSecurityApplicationGroupIdentifier: appGroup)
-    else { return }
-    try? fm.removeItem(at: container.appendingPathComponent(relativePath))
+    guard let container = containerURL() else { return }
+    try? FileManager.default.removeItem(at: container.appendingPathComponent(relativePath))
   }
 }

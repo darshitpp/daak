@@ -28,6 +28,9 @@ jest.mock('@daak/platform', () => {
       return g.__daakSingleton;
     },
     consumePendingShare: jest.fn(),
+    // Final review 3: the iOS thumbnail gate. Not the subject here.
+    loadNotifyPrefs: jest.fn(async () => ({ arrival: true })),
+    notificationThumbsAvailable: jest.fn(async () => true),
     consumeIntentSends: jest.fn(async () => []),
     syncShortcutTargets: jest.fn(async () => {}),
     // startEngine now calls initNotifications (Task 8), so this mock has to

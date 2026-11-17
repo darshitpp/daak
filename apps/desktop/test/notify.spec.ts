@@ -346,6 +346,74 @@ describe('the desktop banner thumbnail', () => {
     expect(posted).toEqual([null]);
   });
 
+  // Final review 2: the R42p move takes a file out of daak/downloads, and a
+  // path outside the makeThumbnail roots gives no thumbnail. So the move runs
+  // after the thumbnail step, in the same handler.
+  it('the move runs after the thumbnail, and the decode gets the path from before the move', async () => {
+    const PRE = '/docs/daak/downloads/IMG_1.jpg';
+    const { engine, emit } = fake([{ type: 'file', name: 'IMG_1.jpg', destPath: PRE }]);
+    const order: string[] = [];
+    const decoded: string[] = [];
+    const posted: Array<string | null | undefined> = [];
+    const make = async (p: string) => {
+      decoded.push(p);
+      await flush();
+      order.push('thumb');
+      return 'file:///caches/thumbs/x.jpg';
+    };
+    notifyInboxEntry(engine, {
+      post: async (_entry, thumbnailPath) => { posted.push(thumbnailPath); },
+      thumb: (e) => notificationThumb(engine, e, make, async () => {}),
+      relocate: async () => { order.push('move'); },
+    });
+    emit(entry({ transferId: T, peerDeviceId: P }));
+    await flush();
+    await flush();
+    expect(decoded).toEqual([PRE]);
+    expect(order).toEqual(['thumb', 'move']);
+    expect(posted).toEqual(['file:///caches/thumbs/x.jpg']);
+  });
+
+  it('the move runs when the arrival preference is off, and no decode runs', async () => {
+    const { engine, emit } = fake([{ type: 'file', name: 'IMG_1.jpg', destPath: '/docs/daak/downloads/IMG_1.jpg' }]);
+    const moved: string[] = [];
+    let thumbs = 0;
+    const posted: string[] = [];
+    notifyInboxEntry(engine, {
+      post: async (e) => { posted.push(e.payloadId); },
+      thumb: async () => { thumbs += 1; return null; },
+      relocate: async (e) => { moved.push(e.payloadId); },
+      prefs: async () => ({ arrival: false }),
+    });
+    emit(entry());
+    await flush();
+    expect(moved).toEqual(['p1']);
+    expect(thumbs).toBe(0);
+    expect(posted).toEqual([]);
+  });
+
+  it('a move that rejects still posts the banner', async () => {
+    const { engine, emit } = fake([]);
+    const posted: string[] = [];
+    notifyInboxEntry(engine, {
+      post: async (e) => { posted.push(e.payloadId); },
+      relocate: () => Promise.reject(new Error('disk')),
+    });
+    emit(entry());
+    await flush();
+    expect(posted).toEqual(['p1']);
+  });
+
+  it('index.js gives the move to onDesktopNotify and opens no second subscription for it', async () => {
+    const { readFileSync } = await import('node:fs');
+    const { join } = await import('node:path');
+    const index = readFileSync(join(__dirname, '..', 'index.js'), 'utf8');
+    expect(index).toContain('onDesktopNotify((entry) => relocateInboxEntry(engine, entry));');
+    expect(index).not.toContain('relocateInboxFiles');
+    const relocate = readFileSync(join(__dirname, '..', 'src', 'relocate.ts'), 'utf8');
+    expect(relocate).not.toContain('engine.on(');
+  });
+
   it('the real wiring passes the thumbnail to notifyInbox', async () => {
     const { readFileSync } = await import('node:fs');
     const { join } = await import('node:path');

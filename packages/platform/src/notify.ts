@@ -122,6 +122,20 @@ export async function notifyReceived(
 }
 
 /**
+ * True when the iOS build has the App Group. The notification content extension
+ * reads the thumbnail from the App Group only. A free-team build has no App
+ * Group, so a decode there is wasted work. iOS only: Android does not implement
+ * the method. A missing method or a rejection gives false. Never throws.
+ */
+export async function notificationThumbsAvailable(): Promise<boolean> {
+  try {
+    return (await NativeDaakNotify.hasAppGroup?.()) === true;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Posts the banner for a send that ended in a failure. Never throws, for the
  * reason `notifyReceived` gives.
  *

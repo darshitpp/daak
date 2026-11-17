@@ -10,8 +10,10 @@ import {
   initBackgroundSync,
   handleNotificationAction,
   initNotifications,
+  loadNotifyPrefs,
   materializeMedia,
   notifyFailedSend,
+  notificationThumbsAvailable,
   onNotificationAction,
   presentShare,
   realReceiveDeps,
@@ -233,11 +235,17 @@ export function startEngineOnce(): Promise<void> {
  * settles, if the delay is ever felt.
  */
 async function notifyAfterRelocate(engine: DaakEngine, entry: InboxEntry): Promise<void> {
+  // Final review 3: one devices() read serves the thumbnail and the share line.
+  let devicesRead: ReturnType<DaakEngine['devices']> | undefined;
+  const reads = {
+    listThread: (...a: Parameters<DaakEngine['listThread']>) => engine.listThread(...a),
+    devices: () => (devicesRead ??= engine.devices()),
+  };
   // Task 3: the thumbnail of a received photo or video, for the iOS content
   // extension. Always on. It is made BEFORE the move: a file moved to Photos
   // is outside the makeThumbnail roots. It never throws, and the native decode
   // ends within 5 s. Android decodes savedPaths in the native post itself.
-  const thumbnailPath = Platform.OS === 'ios' ? await notificationThumb(engine, entry) : null;
+  const thumbnailPath = Platform.OS === 'ios' ? await iosNotificationThumb(reads, entry) : null;
   // The event entry holds the folder roots from before the move. An old
   // engine sends no roots, so its files are loose.
   const moved = await relocateReceivedFiles(engine, {
@@ -253,9 +261,29 @@ async function notifyAfterRelocate(engine: DaakEngine, entry: InboxEntry): Promi
   await onReceived(moved ? { ...entry, savedPaths: moved } : entry, count, Date.now(), {
     text,
     // Only a tagged entry shows the name, so only it pays for the lookup.
-    deviceName: entry.share ? await senderName(engine, entry.peerDeviceId) : undefined,
+    deviceName: entry.share ? await senderName(reads, entry.peerDeviceId) : undefined,
     thumbnailPath,
   });
+}
+
+/**
+ * The iOS notification thumbnail, or null. Final review 3: the decode runs only
+ * when a banner can show it. "Arrival" off posts no banner. A build with no App
+ * Group (the free-team .ipa) has no content extension that can read it. Never
+ * throws.
+ */
+async function iosNotificationThumb(
+  reads: Parameters<typeof notificationThumb>[0],
+  entry: InboxEntry,
+): Promise<string | null> {
+  try {
+    if (!(await loadNotifyPrefs()).arrival) return null;
+    if (!(await notificationThumbsAvailable())) return null;
+    return await notificationThumb(reads, entry);
+  } catch {
+    // A banner with no thumbnail, never a lost banner.
+    return null;
+  }
 }
 
 /**
@@ -279,7 +307,7 @@ async function transferNames(
 }
 
 /** The name of the sender, for the line of a batched share. Never throws. */
-async function senderName(engine: DaakEngine, peerDeviceId: string): Promise<string | undefined> {
+async function senderName(engine: Pick<DaakEngine, 'devices'>, peerDeviceId: string): Promise<string | undefined> {
   try {
     return (await engine.devices()).find((d) => d.deviceId === peerDeviceId)?.name;
   } catch {

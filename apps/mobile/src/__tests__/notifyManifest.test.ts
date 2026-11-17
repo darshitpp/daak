@@ -427,11 +427,27 @@ describe('the received banner shows an image thumbnail', () => {
       module.indexOf('override fun post('),
       module.indexOf('override fun cancel('),
     );
-    expect(post).toContain('val picture = NotifyPicture.forPrivate(thumbnailOf(payloadJson))');
+    // Final review 1: a locked keyguard gives no picture and no decode.
+    expect(post).toContain('val picture = NotifyPicture.forPost(keyguardLocked()) { thumbnailOf(payloadJson) }');
     expect(post).toContain('picture.largeIcon?.let { setLargeIcon(it) }');
     expect(post).toContain('.setStyle(pictureStyle(picture, body))');
     expect(module).toContain('NotificationCompat.BigPictureStyle().bigPicture(big)');
     expect(module).toContain('style.bigLargeIcon(null as Bitmap?)');
+  });
+
+  // Final review 1: the default Android lock screen shows the private version.
+  // No KeyguardManager counts as locked (the safe side).
+  it('reads the keyguard at post time, and no manager counts as locked', () => {
+    expect(module).toContain(
+      '(ctx.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager)?.isKeyguardLocked ?: true',
+    );
+  });
+
+  // Final review 3, rule B4: the codegen body of the optional hasAppGroup
+  // never settles. JS calls it on iOS only. The Android override resolves
+  // false, so a call can never hang.
+  it('overrides hasAppGroup and resolves false', () => {
+    expect(module).toContain('override fun hasAppGroup(promise: Promise) = promise.resolve(false)');
   });
 
   it('gives the public version no picture', () => {

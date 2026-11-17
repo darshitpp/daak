@@ -30,7 +30,7 @@ import {
 import { publishOnboardingDecision, registerOnboardingCompleter } from './src/onboarding-store';
 import { onDirectShareUrl } from './src/direct-share';
 import { attachNotifyEngine, attachNotifyHost, onDesktopNotify } from './src/notify';
-import { relocateInboxFiles } from './src/relocate';
+import { relocateInboxEntry } from './src/relocate';
 import { attachPicker, nativeDesktopPickFiles } from './src/picker';
 // Deep import, never the @daak/platform barrel (see the note above the imports).
 import { sweepPickedCopies } from '@daak/platform/src/fspaths';
@@ -236,9 +236,9 @@ onDirectShareUrl();
 // decision and the subscription without touching a native module.
 attachNotifyEngine(engine);
 attachNotifyHost(openDashboard);
-onDesktopNotify();
-// R42p: the download folder. Attached here, with the other one-time wiring.
-relocateInboxFiles(engine);
+// R42p: the download folder. The move runs in the notify handler, after the
+// notification thumbnail step (src/relocate.ts gives the reason).
+onDesktopNotify((entry) => relocateInboxEntry(engine, entry));
 
 // The composer's file picker (NSOpenPanel in RNShare.mm). Attached HERE, above
 // both roots, for the same reason as onDirectShareUrl(): the dashboard window is

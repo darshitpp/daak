@@ -85,6 +85,12 @@ export interface NotifyDeps {
   postFailed?(notice: FailedSendNotice): Promise<void>;
   /** Absent means "arrival on". A rejection also means "arrival on". */
   prefs?(): Promise<NotifyPrefsLike>;
+  /**
+   * The R42p move (src/relocate.ts). It runs after the thumbnail step: a moved
+   * file is outside the makeThumbnail roots. It runs also when the arrival
+   * preference is off. A rejection still posts the banner.
+   */
+  relocate?(entry: InboxEntry): Promise<unknown>;
 }
 
 const PREFS_ON: NotifyPrefsLike = { arrival: true };
@@ -129,10 +135,16 @@ export function notifyInboxEntry(engine: NotifyEngine, deps: NotifyDeps): () => 
     void Promise.resolve()
       .then(async () => {
         const prefs = deps.prefs ? await deps.prefs().catch(() => PREFS_ON) : PREFS_ON;
-        // A preference that is off posts nothing. The inbox keeps the entry.
-        if (!prefs.arrival) return;
-        const thumb = deps.thumb ? await deps.thumb(event.payload).catch(() => null) : null;
-        await deps.post(event.payload, thumb);
+        // A preference that is off posts nothing and decodes nothing. The inbox
+        // keeps the entry.
+        const thumb =
+          prefs.arrival && deps.thumb ? await deps.thumb(event.payload).catch(() => null) : null;
+        // Final review 2: the move starts after the thumbnail step, so the
+        // decode reads the path from before the move. The post does not wait
+        // for the move: the banner holds no path that the move changes.
+        const moved = deps.relocate?.(event.payload).catch(() => undefined);
+        if (prefs.arrival) await deps.post(event.payload, thumb);
+        await moved;
       })
       .then(undefined, () => undefined);
   });
@@ -181,7 +193,10 @@ const host: NotifyHost = {
 // module scope. A top-level import throws under the vitest stub (no
 // TurboModuleRegistry) and, in the real app, before the bridge is up. Same lazy
 // shape as the emitter in modules/rn-notify/js/system-notify.ts itself.
-export function onDesktopNotify(): () => void {
+//
+// `relocate` is the R42p move. index.js gives it here, so the move runs in the
+// same handler, after the thumbnail step (see NotifyDeps.relocate).
+export function onDesktopNotify(relocate?: (entry: InboxEntry) => Promise<unknown>): () => void {
   const mod = require('@daak/rn-notify/js/system-notify') as typeof import('@daak/rn-notify/js/system-notify');
   const engine = engineRef;
   if (engine === undefined) {
@@ -197,6 +212,7 @@ export function onDesktopNotify(): () => void {
     thumb: (entry) => thumbMod.notificationThumb(engine, entry),
     postFailed: (notice) => mod.notifyFailedSend(notice),
     prefs: () => prefsMod.loadNotifyPrefs(),
+    relocate,
   });
   const stopActions = mod.onNotifyAction(({ actionId }) => applyNotifyAction(actionId, host));
   return () => {

@@ -92,6 +92,8 @@ export function mockPlatformHost(overrides: Record<string, unknown> = {}) {
     // It defaults ON, which is the real default.
     loadNotifyPrefs: jest.fn(async () => ({ arrival: true })),
     saveNotifyPrefs: jest.fn(async () => undefined),
+    // Final review 3: the iOS thumbnail gate. True keeps the decode path.
+    notificationThumbsAvailable: jest.fn(async () => true),
     appInfo: jest.fn(async () => ({ version: '0.1.0', build: '1' })),
     deviceInfo: jest.fn(() => 'os: android 16 (API 36)\n'),
     formatAppInfo: jest.fn(

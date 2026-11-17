@@ -35,5 +35,8 @@ RCT_EXTERN_METHOD(consumePendingAction:(RCTPromiseResolveBlock)resolve
 RCT_EXTERN_METHOD(appInfo:(RCTPromiseResolveBlock)resolve
                   reject:(RCTPromiseRejectBlock)reject)
 
+RCT_EXTERN_METHOD(hasAppGroup:(RCTPromiseResolveBlock)resolve
+                  reject:(RCTPromiseRejectBlock)reject)
+
 @end
 

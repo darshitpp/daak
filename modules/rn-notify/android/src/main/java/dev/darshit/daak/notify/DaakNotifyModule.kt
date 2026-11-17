@@ -1,5 +1,6 @@
 package dev.darshit.daak.notify
 
+import android.app.KeyguardManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -259,8 +260,9 @@ class DaakNotifyModule(private val ctx: ReactApplicationContext) : NativeDaakNot
     ensureChannel(channel)
     // A preview of the first image the entry saved, when there is one.
     // Best-effort: a banner must never fail the receive. The public version
-    // gets no picture (NotifyPicture).
-    val picture = NotifyPicture.forPrivate(thumbnailOf(payloadJson))
+    // gets no picture (NotifyPicture). A locked keyguard gives no picture: the
+    // default lock screen shows the private version.
+    val picture = NotifyPicture.forPost(keyguardLocked()) { thumbnailOf(payloadJson) }
     val notification = NotificationCompat.Builder(ctx, channel)
         .setSmallIcon(android.R.drawable.stat_sys_download_done)
         .setContentTitle(title)
@@ -319,6 +321,12 @@ class DaakNotifyModule(private val ctx: ReactApplicationContext) : NativeDaakNot
     }
     promise.resolve(null)
   }
+
+  /**
+   * iOS only: JS never calls it on Android. The codegen body of an optional
+   * method never settles (rule B4), so this override resolves false.
+   */
+  override fun hasAppGroup(promise: Promise) = promise.resolve(false)
 
   override fun cancel(id: String, promise: Promise) {
     NotificationManagerCompat.from(ctx).cancel(id, 0)
@@ -380,6 +388,13 @@ class DaakNotifyModule(private val ctx: ReactApplicationContext) : NativeDaakNot
     if (picture.hideLargeIconWhenExpanded) style.bigLargeIcon(null as Bitmap?)
     return style
   }
+
+  /**
+   * True when the keyguard is locked at post time. No KeyguardManager counts as
+   * locked: the safe side shows no picture.
+   */
+  private fun keyguardLocked(): Boolean =
+      (ctx.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager)?.isKeyguardLocked ?: true
 
   /** The one saved file path of a received entry, or null. A content:// URI is not a file. */
   private fun singleSavedFile(payloadJson: String): String? =

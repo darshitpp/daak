@@ -159,6 +159,19 @@ describe('native discardThumbnail', () => {
     expect(mac).toMatch(/RCT_EXPORT_METHOD\(discardThumbnail : \(NSString \*\)path/);
   });
 
+  // Final review: the JS host makes a notification thumbnail on iOS and macOS
+  // only. Android decodes savedPaths in the native post and never calls the
+  // method. So Android has no delete rule. Rule B4 (nativeStoreAndPaths.test.ts)
+  // still needs a Kotlin override: the codegen body of an optional method
+  // never settles. The override deletes nothing and resolves at once.
+  it('Android discardThumbnail deletes nothing and resolves, and no discard rule exists', () => {
+    const fn = body(kotlinModule, 'override fun discardThumbnail(');
+    expect(fn).toContain('promise.resolve(null)');
+    expect(fn).not.toMatch(/delete\(|ThumbPath\.|File\(/);
+    expect(kotlinRules).not.toContain('discardTarget');
+    expect(read('js/NativeDaakShare.ts')).toMatch(/^ {2}discardThumbnail\?\(path: string\): Promise<void>;/m);
+  });
+
   it('deletes only a cache name directly in <caches>/thumbs', () => {
     const ios = body(swift, 'static func discard(');
     expect(ios).toContain('^[0-9a-f]{32}\\\\.jpg$');

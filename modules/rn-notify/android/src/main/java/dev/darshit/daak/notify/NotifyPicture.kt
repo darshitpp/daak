@@ -17,4 +17,12 @@ object NotifyPicture {
       if (thumb == null) Plan(null, null, false) else Plan(thumb, thumb, true)
 
   fun <T> forPublic(): Plan<T> = Plan(null, null, false)
+
+  /**
+   * The plan at post time. The default Android lock screen shows all content,
+   * also with VISIBILITY_PRIVATE. So a locked keyguard gives no picture, and
+   * `decode` does not run. The title and the body do not change.
+   */
+  fun <T> forPost(locked: Boolean, decode: () -> T?): Plan<T> =
+      if (locked) forPublic() else forPrivate(decode())
 }

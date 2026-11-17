@@ -309,18 +309,11 @@ class DaakShareModule(private val ctx: ReactApplicationContext) :
   }
 
   /**
-   * Deletes one thumbnail of a notification whose transfer is gone (Task 3).
-   * ThumbPath.discardTarget holds the rules. It always resolves null. The JS
-   * host does not call it on Android today: the native post decodes savedPaths.
+   * JS calls it on iOS and macOS only: the Android post decodes savedPaths
+   * itself. The codegen body of an optional method never settles (rule B4),
+   * so this override deletes nothing and resolves at once.
    */
-  override fun discardThumbnail(path: String, promise: Promise) {
-    try {
-      ThumbPath.discardTarget(path, File(ctx.cacheDir, "thumbs"))?.delete()
-    } catch (_: Throwable) {
-      // A thumbnail that stays goes with the 7-day sweep.
-    }
-    promise.resolve(null)
-  }
+  override fun discardThumbnail(path: String, promise: Promise) = promise.resolve(null)
 
   private fun thumbnail(path: String): String? {
     try {

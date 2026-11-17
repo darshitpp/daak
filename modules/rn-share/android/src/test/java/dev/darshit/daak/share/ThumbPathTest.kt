@@ -31,23 +31,6 @@ class ThumbPathTest {
 
   private fun file(dir: File, name: String) = File(dir, name).apply { writeText("x") }
 
-  // Task 3: discardThumbnail deletes only a cache name directly in thumbs.
-  @Test
-  fun `the discard target is only a cache name directly in the thumbs dir`() {
-    val thumbs = File(base, "thumbs").apply { mkdirs() }
-    val name = "0123456789abcdef0123456789abcdef.jpg"
-    File(thumbs, name).writeText("x")
-    assertEquals(File(thumbs, name).canonicalFile, ThumbPath.discardTarget(File(thumbs, name).path, thumbs))
-    assertEquals(File(thumbs, name).canonicalFile, ThumbPath.discardTarget("file://" + File(thumbs, name).path, thumbs))
-    // Not a cache name, not directly in thumbs, or a `..` escape.
-    File(thumbs, "photo.jpg").writeText("x")
-    assertNull(ThumbPath.discardTarget(File(thumbs, "photo.jpg").path, thumbs))
-    File(downloads, name).writeText("x")
-    assertNull(ThumbPath.discardTarget(File(downloads, name).path, thumbs))
-    assertNull(ThumbPath.discardTarget(thumbs.path + "/../daak/downloads/" + name, thumbs))
-    assertNull(ThumbPath.discardTarget("relative/$name", thumbs))
-  }
-
   @Test
   fun `a path inside the allowed dirs is accepted`() {
     val f = file(downloads, "a.jpg")
