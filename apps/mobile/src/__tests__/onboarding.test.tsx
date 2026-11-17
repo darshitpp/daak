@@ -1,5 +1,6 @@
 import React from 'react';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
+import { ScrollView } from 'react-native';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react-native';
 import App from '../App';
 
 // The real @daak/platform barrel pulls cbor-x (ESM) in through @daak/core and
@@ -65,7 +66,26 @@ jest.mock('@daak/platform', () => ({
 }));
 
 jest.mock('../BackgroundSyncNotice', () => ({ BackgroundSyncNotice: () => null }));
-jest.mock('../PairingFlow', () => ({ PairingFlow: () => null }));
+// The mock hands a footer to the host on a press, as the real flow does when a
+// check number shows. The real chain is covered in pairingFlow.test.tsx.
+jest.mock('../PairingFlow', () => {
+  const { Pressable, Text, View } = require('react-native');
+  return {
+    PairingFlow: ({ onFooter }: { onFooter?: (n: unknown) => void }) => (
+      <Pressable
+        testID="mock-show-footer"
+        onPress={() =>
+          onFooter?.(
+            <View testID="pairing-footer">
+              <Text testID="confirm">They match</Text>
+              <Text testID="reject">Does not match</Text>
+            </View>,
+          )
+        }
+      />
+    ),
+  };
+});
 
 jest.mock('../bootstrap', () => ({
   engine: jest.requireActual('@daak/ui').fakeEngine(),
@@ -334,6 +354,22 @@ describe('the Save-location step', () => {
   it('shows no step counter on any step', async () => {
     await reachSaveStep();
     expect(screen.queryByText(/Step \d of \d/)).toBeNull();
+  });
+
+  // The footer is pinned: the buttons sit outside the scroll content, so a
+  // small screen needs no scroll to reach They match.
+  it('pins confirm and reject outside the scroll content when a number shows', async () => {
+    await reachPairStep();
+    expect(await screen.findByTestId('pair-skip')).toBeTruthy();
+    await act(async () => {
+      fireEvent.press(screen.getByTestId('mock-show-footer'));
+    });
+    const footer = await screen.findByTestId('pairing-footer');
+    expect(within(footer).getByTestId('confirm')).toBeTruthy();
+    expect(within(footer).getByTestId('reject')).toBeTruthy();
+    const scroll = screen.UNSAFE_getByType(ScrollView);
+    expect(within(scroll).queryByTestId('confirm')).toBeNull();
+    expect(within(scroll).queryByTestId('reject')).toBeNull();
   });
 
   // Commit 552459d. The engine keeps a new pairing pending until the user presses

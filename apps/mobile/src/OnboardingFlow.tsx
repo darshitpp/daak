@@ -99,6 +99,8 @@ export function OnboardingFlow({ onComplete, onReady }: {
   const [name, setName] = useState('');
   const [granted, setGranted] = useState<boolean | undefined>(undefined);
   const [fault, setFault] = useState('');
+  // The pairing footer. The pair step pins it, so a small screen needs no scroll.
+  const [pairFooter, setPairFooter] = useState<React.ReactNode>(null);
   // Guards the one-shot completion. Both skip buttons are Pressables, and a
   // double tap on either would otherwise write twice and call onComplete
   // twice, which on the App side is a second setOnboarded call and a wasted
@@ -320,7 +322,7 @@ export function OnboardingFlow({ onComplete, onReady }: {
   }
 
   return (
-    <PairFirstDeviceScreen onBack={() => setStep('save')}>
+    <PairFirstDeviceScreen onBack={() => setStep('save')} actions={pairFooter ?? undefined}>
       <View style={ui.stack}>
         {/* The REAL pairing flow, embedded: the engine's own arm, the engine's
             own QR, the engine's own SAS and the real scanner. Nothing here is a
@@ -328,7 +330,7 @@ export function OnboardingFlow({ onComplete, onReady }: {
             a six-digit number picked to look right -- is exactly what must not
             ship. `embedded` drops PairingScreen's own appbar, since this
             screen already draws one. */}
-        <PairingFlow embedded />
+        <PairingFlow embedded onFooter={setPairFooter} />
         <Text style={ui.hint}>
           You can skip this and pair later from Devices.
         </Text>

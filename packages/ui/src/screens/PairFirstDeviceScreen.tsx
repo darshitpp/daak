@@ -17,13 +17,16 @@ import { OnboardingScreen } from '../components/Onboarding';
 export function PairFirstDeviceScreen({
   onBack,
   children,
+  actions,
 }: {
   onBack?: () => void;
   /** The host's real pairing flow. */
   children: React.ReactNode;
+  /** The pinned block. The pairing footer goes here, out of the scroll area. */
+  actions?: React.ReactNode;
 }) {
   return (
-    <OnboardingScreen title="Pair your first device" onBack={onBack} testID="screen-pair-first-device">
+    <OnboardingScreen title="Pair your first device" onBack={onBack} testID="screen-pair-first-device" actions={actions}>
       {children}
     </OnboardingScreen>
   );

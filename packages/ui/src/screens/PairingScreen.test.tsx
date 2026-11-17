@@ -101,6 +101,18 @@ describe('PairingScreen footer', () => {
     expect(siblings.indexOf(footer)).toBe(siblings.length - 1);
   });
 
+  it('gives the footer to the host through onFooter and draws none itself when embedded', () => {
+    const onFooter = jest.fn();
+    render(
+      <PairingScreen role="join" qrUri="" onScan={noop} sas="482917" onConfirm={noop} onReject={noop} embedded onFooter={onFooter} />,
+    );
+    expect(screen.queryByTestId('pairing-footer')).toBeNull();
+    const node = onFooter.mock.calls.at(-1)?.[0];
+    expect(node).not.toBeNull();
+    render(<>{node}</>);
+    expect(screen.getByTestId('confirm')).toBeTruthy();
+  });
+
   it('no footer when sas is empty', () => {
     render(<PairingScreen role="host" qrUri="u" onScan={noop} sas="" onConfirm={noop} onReject={noop} />);
     expect(screen.queryByTestId('pairing-footer')).toBeNull();
