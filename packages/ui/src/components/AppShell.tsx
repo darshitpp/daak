@@ -4,6 +4,7 @@ import type { DeviceInfo } from '@daak/core';
 import { DashboardScreen } from '../screens/DashboardScreen';
 import { SettingsScreen } from '../screens/SettingsScreen';
 import { ThreadScreen, type BatchHost, type MediaHost, type StagedFolder } from '../screens/ThreadScreen';
+import type { AlbumHost } from '../screens/AlbumPicker';
 import { QuarantineScreen } from '../screens/QuarantineScreen';
 import type { InboxActions } from '../inbox-actions';
 import type { PhotosHost } from './PhotosAccessRow';
@@ -71,6 +72,7 @@ export function AppShell({
   discardPickedCopy,
   pickLabel,
   media,
+  albums,
   batch,
   makeThumbnail,
 }: {
@@ -140,6 +142,8 @@ export function AppShell({
   /** The label of the add button when there is no folder menu. macOS sets `Add files or folders`. */
   pickLabel?: string;
   media?: MediaHost;
+  /** The album verbs. See ThreadScreen. Absent when the native module has no album access. */
+  albums?: AlbumHost;
   /** The state of a large send. Absent when the host has no batch driver. */
   batch?: BatchHost;
   /** The thumbnail decoder of the host. When it is absent, a file shows the extension tile. */
@@ -295,6 +299,7 @@ export function AppShell({
         discardPickedCopy={discardPickedCopy}
         pickLabel={pickLabel}
         media={media}
+        albums={albums}
         batch={batch}
         makeThumbnail={makeThumbnail}
       />

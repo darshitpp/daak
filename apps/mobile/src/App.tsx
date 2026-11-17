@@ -38,7 +38,7 @@ import {
 import { OnboardingFlow } from './OnboardingFlow';
 import { PairingFlow } from './PairingFlow';
 import { BackgroundSyncNotice } from './BackgroundSyncNotice';
-import { attachedMedia, batchHost, pickAttachedAnything, pickAttachedFiles, pickAttachedFolder } from './SendFlow';
+import { attachedAlbums, attachedMedia, batchHost, pickAttachedAnything, pickAttachedFiles, pickAttachedFolder } from './SendFlow';
 import { mobileInboxActions } from './inbox-actions';
 import { onDeepLink, type DeepLink } from './deeplink';
 import { peerOfPayload } from './notification-route';
@@ -86,6 +86,8 @@ export default function App() {
   // the pair slot, so re-implementing either here would be a second route
   // table.
   const [link, setLink] = useState<DeepLink>({ kind: 'none' });
+  // The native module does not change while the app runs. Read it once.
+  const albums = useMemo(() => attachedAlbums(), []);
   // R42p: the download folder. VERBS only -- the row owns the state.
   const downloadFolder = {
     load: downloadFolderName,
@@ -440,6 +442,8 @@ export default function App() {
           // ACTION_OPEN_DOCUMENT_TREE cannot return a file.
           pickFilesOrFolders={Platform.OS === 'ios' ? pickAttachedAnything : undefined}
           media={attachedMedia}
+          // The Albums row of the Add sheet. Absent until the native album methods exist.
+          albums={albums}
           batch={batchHost}
           folderStats={folderStats}
           discardPickedCopy={discardPickedCopy}

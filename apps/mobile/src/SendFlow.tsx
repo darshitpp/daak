@@ -9,7 +9,13 @@
  * imports below keep working while that is a separate concern.
  */
 import {
+  ALBUM_SEND,
   DEFAULT_ITEM_BYTES,
+  albumAccess,
+  albumRefs,
+  albumsAvailable,
+  listAlbums,
+  requestAlbumAccess,
   fits,
   freeBytes,
   materializeMedia,
@@ -18,8 +24,8 @@ import {
   pickFolder,
   pickMedia,
 } from '@daak/platform';
-import type { BatchHost, MediaHost } from '@daak/ui';
-import { Platform } from 'react-native';
+import type { AlbumHost, BatchHost, MediaHost } from '@daak/ui';
+import { Linking, Platform } from 'react-native';
 import { batchDriver, dropComposerMedia, holdComposerMedia, onBatchChange } from './bootstrap';
 
 export const pickAttachedFiles = (): Promise<string[]> => pickFiles(true);
@@ -61,8 +67,11 @@ export const attachedMedia: MediaHost = {
     return fits(total * (Platform.OS === 'android' ? 2 : 1), await freeBytes());
   },
   // A selection that does not fit goes to the driver. The screen maps the errors.
-  startLarge: async (peerId, refs) => {
-    await batchDriver().start(peerId, refs);
+  // An album always goes here. Its batches hold at most 8 items, and an item
+  // that cannot be read is left out.
+  startLarge: async (peerId, refs, opts) => {
+    const d = batchDriver();
+    await (opts?.album === true ? d.start(peerId, refs, ALBUM_SEND) : d.start(peerId, refs));
   },
 };
 
@@ -81,3 +90,21 @@ export const batchHost: BatchHost = {
   stop: (peerId) => batchDriver().stop(peerId),
   subscribe: onBatchChange,
 };
+
+const albumHost: AlbumHost = {
+  access: albumAccess,
+  request: requestAlbumAccess,
+  list: listAlbums,
+  refs: albumRefs,
+  openSettings: () => {
+    void Promise.resolve(Linking.openSettings()).catch(() => {});
+  },
+};
+
+/**
+ * The album verbs, or undefined when the native module has no album methods
+ * (Task 12b adds them). The Add sheet then shows no Albums row.
+ */
+export function attachedAlbums(): AlbumHost | undefined {
+  return albumsAvailable() ? albumHost : undefined;
+}

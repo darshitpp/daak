@@ -76,7 +76,11 @@ export async function pickFilesOrFolders(): Promise<PickedItems | null> {
   return parsePicked(raw);
 }
 
-export type MediaRef = { token: string; name: string; size: number | null };
+/**
+ * One photo or video by reference. `iCloud` is true for an album item that is
+ * only in iCloud: the copy downloads it first (Task 12a). A pick does not set it.
+ */
+export type MediaRef = { token: string; name: string; size: number | null; iCloud?: boolean };
 
 const isMediaRef = (v: unknown): v is MediaRef => {
   if (typeof v !== 'object' || v === null) return false;

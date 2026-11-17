@@ -49,6 +49,13 @@ export function mockPlatformHost(overrides: Record<string, unknown> = {}) {
     pickFolder: jest.fn(async () => null),
     pickFilesOrFolders: jest.fn(async () => null),
     pickMedia: jest.fn(async () => []),
+    // No native album methods: the Add sheet has no Albums row.
+    albumsAvailable: jest.fn(() => false),
+    albumAccess: jest.fn(async () => 'unavailable'),
+    requestAlbumAccess: jest.fn(async () => 'denied'),
+    listAlbums: jest.fn(async () => []),
+    albumRefs: jest.fn(async () => []),
+    ALBUM_SEND: { maxItems: 8, skipFailed: true },
     materializeMedia: jest.fn(async () => ''),
     folderStats: jest.fn(async () => null),
     freeBytes: jest.fn(async () => 10 * 1024 ** 3),

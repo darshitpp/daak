@@ -18,9 +18,11 @@ export function fits(totalBytes: number, free: number): boolean {
 
 export function planBatches(
   refs: BatchRef[],
-  opts: { free: number; platform: 'android' | 'ios' },
+  opts: { free: number; platform: 'android' | 'ios'; maxItems?: number },
 ): Batch[] {
   const { free, platform } = opts;
+  // A batch holds at most this count of items. No limit when it is not set.
+  const maxItems = opts.maxItems !== undefined && opts.maxItems >= 1 ? Math.floor(opts.maxItems) : Infinity;
   if (!Number.isFinite(free) || free <= 0) throw new Error('NO_SPACE: no free space');
   // Android counts the staged copy, because a hard link is denied there.
   const budget = Math.min(4 * GIB, free / (platform === 'ios' ? 2 : 4));
@@ -28,7 +30,7 @@ export function planBatches(
   let cur: { tokens: string[]; bytes: number } | null = null;
   for (const r of refs) {
     const size = r.size ?? DEFAULT_ITEM_BYTES;
-    if (cur === null || cur.bytes + size > budget) {
+    if (cur === null || cur.bytes + size > budget || cur.tokens.length >= maxItems) {
       cur = { tokens: [], bytes: 0 };
       batches.push(cur);
     }

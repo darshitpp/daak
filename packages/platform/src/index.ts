@@ -1,4 +1,5 @@
 export * from './engine';
+export * from './albums';
 export * from './appinfo';
 export * from './batchDriver';
 export * from './bgsched';

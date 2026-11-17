@@ -1,0 +1,206 @@
+import React from 'react';
+import { AppState } from 'react-native';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
+import type { DeviceInfo } from '@daak/core';
+import { EngineProvider } from '../EngineContext';
+import { fakeEngine } from '../testing/fakeEngine';
+import { ToastProvider } from '../components/Toast';
+import { ALBUM_WINDOW, AlbumPicker, type Album, type AlbumAccess, type AlbumHost } from './AlbumPicker';
+import { ThreadScreen, type MediaRef } from './ThreadScreen';
+
+const MIB = 1024 * 1024;
+const FALLBACK = 'Choose individual photos instead';
+
+const albumsOf = (n: number): Album[] =>
+  Array.from({ length: n }, (_, i) => ({ id: `a${i}`, name: `Album ${i}`, count: 10 + i, bytes: (10 + i) * MIB }));
+
+function makeHost(opts: { state?: AlbumAccess; albums?: Album[]; refs?: MediaRef[] } = {}) {
+  let state: AlbumAccess = opts.state ?? 'full';
+  const host = {
+    access: jest.fn(async () => state),
+    request: jest.fn(async (): Promise<'full' | 'limited' | 'denied'> => (state === 'unavailable' ? 'denied' : state)),
+    list: jest.fn(async () => opts.albums ?? albumsOf(3)),
+    refs: jest.fn(async (_id: string, _o?: { skipICloud?: boolean }) => opts.refs ?? [{ token: 't1', name: 'a.jpg', size: MIB }]),
+    openSettings: jest.fn(),
+  };
+  return { host, setState: (s: AlbumAccess) => { state = s; } };
+}
+
+function mountPicker(host: AlbumHost, extra: Partial<React.ComponentProps<typeof AlbumPicker>> = {}) {
+  const props = {
+    host,
+    onClose: jest.fn(),
+    onPickIndividual: jest.fn(),
+    onSend: jest.fn(async (_refs: MediaRef[]) => {}),
+    onCancelStaging: jest.fn(),
+    ...extra,
+  };
+  render(<AlbumPicker {...props} />);
+  return props;
+}
+
+describe('AlbumPicker', () => {
+  afterEach(() => jest.restoreAllMocks());
+  it('the list renders at most the window size', async () => {
+    const { host } = makeHost({ albums: albumsOf(1000) });
+    mountPicker(host);
+    await screen.findByTestId('album-card-a0');
+    const cards = screen.queryAllByTestId(/^album-card-/);
+    expect(cards.length).toBeGreaterThan(0);
+    expect(cards.length).toBeLessThanOrEqual(ALBUM_WINDOW);
+    expect(screen.queryByTestId('album-card-a999')).toBeNull();
+  });
+
+  it('denied, limited, and full states', async () => {
+    // Denied: the permission step. Allow access asks the OS.
+    const d = makeHost({ state: 'denied' });
+    mountPicker(d.host);
+    await screen.findByText('Daak needs access to your photos');
+    expect(screen.queryByTestId('album-card-a0')).toBeNull();
+    d.setState('full');
+    fireEvent.press(screen.getByTestId('album-allow'));
+    await screen.findByTestId('album-card-a0');
+    expect(d.host.request).toHaveBeenCalledTimes(1);
+    screen.unmount();
+
+    // Denied after a request: Open Settings in place of Allow access.
+    const d2 = makeHost({ state: 'denied' });
+    mountPicker(d2.host);
+    fireEvent.press(await screen.findByTestId('album-allow'));
+    fireEvent.press(await screen.findByTestId('album-settings'));
+    expect(d2.host.openSettings).toHaveBeenCalledTimes(1);
+    screen.unmount();
+
+    // Limited: the banner and the allowed albums.
+    const l = makeHost({ state: 'limited', albums: albumsOf(3) });
+    mountPicker(l.host);
+    await screen.findByTestId('album-card-a2');
+    expect(screen.getByText('Daak can see only the photos you allowed. Change in Settings.')).toBeTruthy();
+    fireEvent.press(screen.getByTestId('album-limited-banner'));
+    expect(l.host.openSettings).toHaveBeenCalledTimes(1);
+    screen.unmount();
+
+    // Full: no banner, no permission step.
+    const f = makeHost({ state: 'full' });
+    mountPicker(f.host);
+    await screen.findByTestId('album-card-a0');
+    expect(screen.queryByTestId('album-limited-banner')).toBeNull();
+    expect(screen.queryByText('Daak needs access to your photos')).toBeNull();
+  });
+
+  it('the fallback link shows in every state', async () => {
+    for (const state of ['full', 'limited', 'denied', 'unavailable'] as const) {
+      const { host } = makeHost({ state });
+      const props = mountPicker(host);
+      await waitFor(() => expect(host.access).toHaveBeenCalled());
+      fireEvent.press(await screen.findByText(FALLBACK));
+      expect(props.onPickIndividual).toHaveBeenCalledTimes(1);
+      screen.unmount();
+    }
+  });
+
+  it('an empty album disables the button', async () => {
+    const { host } = makeHost({ albums: [{ id: 'e', name: 'Empty', count: 0, bytes: 0 }] });
+    const props = mountPicker(host);
+    fireEvent.press(await screen.findByTestId('album-card-e'));
+    await screen.findByText('This album is empty');
+    const button = screen.getByTestId('album-send');
+    expect(button.props.accessibilityState?.disabled).toBe(true);
+    fireEvent.press(button);
+    expect(props.onSend).not.toHaveBeenCalled();
+  });
+
+  it('the send button names the album and sends its refs', async () => {
+    const refs: MediaRef[] = [
+      { token: 't1', name: 'a.jpg', size: MIB },
+      { token: 't2', name: 'b.jpg', size: MIB, iCloud: true },
+    ];
+    const { host } = makeHost({ albums: [{ id: 'trip', name: 'Trip', count: 124, bytes: 1.8 * 1024 ** 3 }], refs });
+    const props = mountPicker(host);
+    fireEvent.press(await screen.findByTestId('album-card-trip'));
+    await screen.findByText('Send album "Trip" · 124 items · 1.8 GB');
+    expect(screen.getByTestId('album-check-trip')).toBeTruthy();
+    expect(screen.getByText('Photos can hold their location. Daak sends the file as it is.')).toBeTruthy();
+    // An iCloud item waits for its download. The option leaves it out.
+    expect(await screen.findByText('Waiting for iCloud')).toBeTruthy();
+    expect(screen.getByTestId('album-skip-icloud').props.value).toBe(false);
+    fireEvent(screen.getByTestId('album-skip-icloud'), 'valueChange', true);
+    fireEvent.press(screen.getByTestId('album-send'));
+    await waitFor(() => expect(props.onSend).toHaveBeenCalledTimes(1));
+    expect(host.refs).toHaveBeenLastCalledWith('trip', { skipICloud: true });
+    await waitFor(() => expect(props.onClose).toHaveBeenCalledTimes(1));
+    // Open album to pick some opens the system picker.
+    fireEvent.press(screen.getByText('Open album to pick some'));
+    expect(props.onPickIndividual).toHaveBeenCalledTimes(1);
+  });
+
+  it('a permission revoked while the picker is open ends staging and shows the link', async () => {
+    let onChange: ((s: string) => void) | null = null;
+    const remove = jest.fn();
+    jest.spyOn(AppState, 'addEventListener').mockImplementation(((_t: string, h: (s: string) => void) => {
+      onChange = h;
+      return { remove };
+    }) as never);
+    const { host, setState } = makeHost();
+    let finish!: () => void;
+    const onSend = jest.fn(() => new Promise<void>((r) => { finish = r; }));
+    const props = mountPicker(host, { onSend });
+    fireEvent.press(await screen.findByTestId('album-card-a1'));
+    await screen.findByText(/^Send album "Album 1"/);
+    fireEvent.press(screen.getByTestId('album-send'));
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    // The user turns access off in Settings and comes back.
+    setState('denied');
+    await act(async () => { onChange!('active'); });
+    await screen.findByText('Daak needs access to your photos');
+    expect(props.onCancelStaging).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(FALLBACK)).toBeTruthy();
+    // The ended staging does not close the picker.
+    await act(async () => { finish(); });
+    expect(props.onClose).not.toHaveBeenCalled();
+  });
+});
+
+describe('the Add sheet', () => {
+  const peer: DeviceInfo = {
+    deviceId: 'aa'.repeat(16), name: 'Pixel 9', addr: '', online: true, presence: 'online', paired: true,
+  };
+  const media = () => ({
+    pick: jest.fn(async (): Promise<MediaRef[]> => []),
+    materialize: jest.fn(async (t: string) => `/cache/${t}`),
+    fits: jest.fn(async () => true),
+    startLarge: jest.fn(async (_p: string, _r: MediaRef[], _o?: { album?: boolean }) => {}),
+  });
+  const mount = (props: Partial<React.ComponentProps<typeof ThreadScreen>>) =>
+    render(
+      <EngineProvider engine={fakeEngine([peer])}>
+        <ToastProvider>
+          <ThreadScreen peerDeviceId={peer.deviceId} onBack={jest.fn()} onPickFiles={jest.fn(async () => [])} onPickFolder={jest.fn(async () => null)} {...props} />
+        </ToastProvider>
+      </EngineProvider>,
+    );
+
+  it('the Add sheet shows Albums only when the host supplies the capability', async () => {
+    mount({ media: media() });
+    await screen.findByText('Nothing here yet');
+    fireEvent.press(screen.getByTestId('pick-files'));
+    expect(screen.getByTestId('pick-menu-photos')).toBeTruthy();
+    expect(screen.queryByTestId('pick-menu-albums')).toBeNull();
+    screen.unmount();
+
+    const m = media();
+    const { host } = makeHost({ albums: [{ id: 'trip', name: 'Trip', count: 2, bytes: 2 * MIB }] });
+    mount({ media: m, albums: host });
+    await screen.findByText('Nothing here yet');
+    fireEvent.press(screen.getByTestId('pick-files'));
+    fireEvent.press(screen.getByTestId('pick-menu-albums'));
+    fireEvent.press(await screen.findByTestId('album-card-trip'));
+    await screen.findByText(/^Send album "Trip"/);
+    fireEvent.press(screen.getByTestId('album-send'));
+    // An album send always goes through the batch path.
+    await waitFor(() => expect(m.startLarge).toHaveBeenCalledTimes(1));
+    expect(m.startLarge.mock.calls[0][0]).toBe(peer.deviceId);
+    expect(m.startLarge.mock.calls[0][2]).toEqual({ album: true });
+    await waitFor(() => expect(screen.queryByTestId('album-picker')).toBeNull());
+  });
+});

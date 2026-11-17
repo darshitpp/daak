@@ -1,0 +1,317 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { AppState, FlatList, Image, Pressable, Switch, Text, View } from 'react-native';
+import { Btn, Note } from '../components/ds';
+import { colors, radius, spacing, ui } from '../theme';
+import { humanBytes } from './quarantine-facts';
+import type { MediaRef } from './ThreadScreen';
+
+export type AlbumAccess = 'full' | 'limited' | 'denied' | 'unavailable';
+export type Album = { id: string; name: string; count: number; bytes: number; coverUri?: string };
+
+/**
+ * The album verbs of the host (design add-sheet.html, screens 2 and 3). The
+ * Add sheet shows the Albums row only when the host gives this object.
+ */
+export type AlbumHost = {
+  /** The access now. It does not ask the user. */
+  access: () => Promise<AlbumAccess>;
+  /** Ask the user once. Resolves the new access. */
+  request: () => Promise<'full' | 'limited' | 'denied'>;
+  list: () => Promise<Album[]>;
+  /** The items of one album, the same shape as a pick. */
+  refs: (albumId: string, opts?: { skipICloud?: boolean }) => Promise<MediaRef[]>;
+  /** Opens the system settings of the app. Without it the denied state has the fallback link only. */
+  openSettings?: () => void;
+};
+
+/** The grid draws at most this count of cards at first, and adds at most this count in one step. */
+export const ALBUM_WINDOW = 12;
+const COLUMNS = 2;
+
+const FALLBACK = 'Choose individual photos instead';
+
+function sendLabel(a: Album): string {
+  if (a.count === 0) return 'This album is empty';
+  const size = humanBytes(a.bytes);
+  return `Send album "${a.name}" · ${a.count} ${a.count === 1 ? 'item' : 'items'}${size !== '' ? ` · ${size}` : ''}`;
+}
+
+/**
+ * A picker for a whole album. "All photos" and the two links open the system
+ * picker (`onPickIndividual`), so a user who denies access can still send.
+ * The picker reads the access again when the app comes back to the foreground
+ * and before each action. A loss of access ends a staging that runs.
+ */
+export function AlbumPicker({ host, onClose, onPickIndividual, onSend, onCancelStaging }: {
+  host: AlbumHost;
+  onClose: () => void;
+  onPickIndividual: () => void;
+  /** Starts the send of the refs. The picker closes when it resolves. */
+  onSend: (refs: MediaRef[]) => Promise<void>;
+  /** Stops a send that `onSend` started and that has not resolved. */
+  onCancelStaging?: () => void;
+}) {
+  const [access, setAccess] = useState<AlbumAccess | null>(null);
+  // True after a request that the user refused, or after a loss of access.
+  const [asked, setAsked] = useState(false);
+  const [albums, setAlbums] = useState<Album[] | null>(null);
+  const [selected, setSelected] = useState<Album | null>(null);
+  const [selRefs, setSelRefs] = useState<MediaRef[] | null>(null);
+  const [skipICloud, setSkipICloud] = useState(false);
+  const [staging, setStaging] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const alive = useRef(true);
+  useEffect(() => () => { alive.current = false; }, []);
+  // A new staging or the end of one makes the result of an older one stale.
+  const stageSeq = useRef(0);
+  const stagingRef = useRef(false);
+  const accessRef = useRef<AlbumAccess | null>(null);
+  const selId = useRef<string | null>(null);
+
+  const endStaging = useCallback(() => {
+    if (!stagingRef.current) return;
+    stagingRef.current = false;
+    stageSeq.current += 1;
+    setStaging(false);
+    onCancelStaging?.();
+  }, [onCancelStaging]);
+
+  const apply = useCallback((a: AlbumAccess) => {
+    const before = accessRef.current;
+    accessRef.current = a;
+    setAccess(a);
+    if (a === 'full' || a === 'limited') {
+      host.list().then(
+        (l) => { if (alive.current) setAlbums(l); },
+        () => { if (alive.current) setAlbums([]); },
+      );
+      return;
+    }
+    endStaging();
+    selId.current = null;
+    setSelected(null);
+    setSelRefs(null);
+    if (before === 'full' || before === 'limited') setAsked(true);
+  }, [host, endStaging]);
+
+  // True when access allows an action. A loss of access shows the denied state.
+  const check = useCallback(async (): Promise<boolean> => {
+    let a: AlbumAccess;
+    try {
+      a = await host.access();
+    } catch {
+      a = 'denied';
+    }
+    if (!alive.current) return false;
+    if (a !== accessRef.current) apply(a);
+    return a === 'full' || a === 'limited';
+  }, [host, apply]);
+
+  useEffect(() => {
+    void check();
+    const sub = AppState.addEventListener('change', (s) => {
+      if (s === 'active') void check();
+    });
+    return () => sub.remove();
+  }, [check]);
+
+  const allow = async () => {
+    let a: AlbumAccess;
+    try {
+      a = await host.request();
+    } catch {
+      a = 'denied';
+    }
+    if (!alive.current) return;
+    if (a === 'denied') setAsked(true);
+    apply(a);
+  };
+
+  const select = async (album: Album) => {
+    if (staging || !(await check())) return;
+    selId.current = album.id;
+    setSelected(album);
+    setSelRefs(null);
+    setError(null);
+    if (album.count === 0) return;
+    // The refs show the items that wait for iCloud. A later tap makes this result stale.
+    host.refs(album.id).then(
+      (r) => { if (alive.current && selId.current === album.id) setSelRefs(r); },
+      () => {},
+    );
+  };
+
+  const send = async () => {
+    const album = selected;
+    if (album === null || album.count === 0 || staging) return;
+    if (!(await check())) return;
+    const mine = ++stageSeq.current;
+    stagingRef.current = true;
+    setStaging(true);
+    setError(null);
+    const current = () => alive.current && mine === stageSeq.current;
+    try {
+      const refs = await host.refs(album.id, { skipICloud });
+      if (!current()) return;
+      if (refs.length === 0) {
+        setError('This album has nothing to send.');
+        return;
+      }
+      await onSend(refs);
+      if (current()) onClose();
+    } catch {
+      if (current()) setError('Daak could not read this album.');
+    } finally {
+      if (mine === stageSeq.current) {
+        stagingRef.current = false;
+        if (alive.current) setStaging(false);
+      }
+    }
+  };
+
+  const fallback = (
+    <Btn label={FALLBACK} variant="ghost" block onPress={onPickIndividual} testID="album-fallback" />
+  );
+
+  const granted = access === 'full' || access === 'limited';
+  const cloudCount = selRefs?.filter((r) => r.iCloud === true).length ?? 0;
+
+  return (
+    <View style={[ui.screen, { backgroundColor: colors.bg }]} testID="album-picker">
+      <View style={[ui.row, { padding: spacing.sm }]}>
+        <Pressable accessibilityRole="button" accessibilityLabel="Close" onPress={onClose} style={ui.iconbtn} testID="album-close">
+          <Text style={ui.appbarGlyph}>×</Text>
+        </Pressable>
+        <Text style={[ui.h3, ui.fill, { textAlign: 'center' }]} accessibilityRole="header">Photos or Videos</Text>
+        <View style={ui.iconbtn} />
+      </View>
+
+      {access === null ? (
+        <View style={[ui.pad, ui.fill]}><Text style={ui.muted}>Reading your albums</Text></View>
+      ) : !granted ? (
+        <View style={[ui.pad, ui.fill, { justifyContent: 'center' }, ui.stack]}>
+          <Text style={[ui.h2, { textAlign: 'center' }]}>Daak needs access to your photos</Text>
+          <Text style={[ui.muted, { textAlign: 'center' }]}>
+            {access === 'unavailable'
+              ? 'This device cannot show albums to Daak.'
+              : 'Access lets you send a whole album in one tap. Daak does not upload anything. Photos go only to your paired device.'}
+          </Text>
+          {access === 'denied' && !asked ? (
+            <Btn label="Allow access" variant="primary" block onPress={() => void allow()} testID="album-allow" />
+          ) : null}
+          {access === 'denied' && asked && host.openSettings ? (
+            <Btn label="Open Settings" variant="primary" block onPress={host.openSettings} testID="album-settings" />
+          ) : null}
+          {fallback}
+        </View>
+      ) : (
+        <>
+          <View style={[ui.row, { borderBottomWidth: 1, borderColor: colors.border }]} accessibilityRole="tablist">
+            <Pressable accessibilityRole="tab" accessibilityState={{ selected: true }} style={[ui.fill, tabStyle(true)]} testID="album-tab-albums">
+              <Text style={ui.rowTitle}>Albums</Text>
+            </Pressable>
+            <Pressable accessibilityRole="tab" accessibilityState={{ selected: false }} onPress={onPickIndividual} style={[ui.fill, tabStyle(false)]} testID="album-tab-all">
+              <Text style={ui.muted}>All photos</Text>
+            </Pressable>
+          </View>
+          {access === 'limited' ? (
+            <Pressable accessibilityRole="button" onPress={host.openSettings} disabled={!host.openSettings} testID="album-limited-banner" style={{ padding: spacing.md }}>
+              <Note body="Daak can see only the photos you allowed. Change in Settings." />
+            </Pressable>
+          ) : null}
+          <FlatList
+            style={ui.fill}
+            data={albums ?? []}
+            keyExtractor={(a) => a.id}
+            numColumns={COLUMNS}
+            // FlatList counts rows when it has columns.
+            initialNumToRender={ALBUM_WINDOW / COLUMNS}
+            maxToRenderPerBatch={ALBUM_WINDOW / COLUMNS}
+            windowSize={3}
+            contentContainerStyle={{ padding: spacing.md, gap: spacing.md }}
+            columnWrapperStyle={{ gap: spacing.md }}
+            ListEmptyComponent={albums === null ? null : <Text style={ui.muted}>No albums to show.</Text>}
+            renderItem={({ item }) => (
+              <AlbumCard album={item} selected={selected?.id === item.id} onPress={() => void select(item)} />
+            )}
+          />
+          <View style={[ui.stackSm, { padding: spacing.lg, borderTopWidth: 1, borderColor: colors.border }]}>
+            {cloudCount > 0 ? (
+              <>
+                {!skipICloud ? (
+                  <View style={ui.row} testID="album-icloud-wait">
+                    <Text style={[ui.rowTitle, ui.fill]}>Waiting for iCloud</Text>
+                    <Text style={ui.rowSub}>{cloudCount} {cloudCount === 1 ? 'item' : 'items'}</Text>
+                  </View>
+                ) : null}
+                <View style={ui.row}>
+                  <Text style={[ui.rowTitle, ui.fill]}>Skip iCloud-only items</Text>
+                  <Switch value={skipICloud} onValueChange={setSkipICloud} accessibilityLabel="Skip iCloud-only items" testID="album-skip-icloud" />
+                </View>
+              </>
+            ) : null}
+            <Text style={ui.hint}>Photos can hold their location. Daak sends the file as it is.</Text>
+            {error !== null ? <Text style={ui.errTxt}>{error}</Text> : null}
+            <Btn
+              label={selected === null ? 'Choose an album' : sendLabel(selected)}
+              variant="primary"
+              block
+              disabled={selected === null || selected.count === 0 || staging}
+              onPress={() => void send()}
+              testID="album-send"
+            />
+            <Btn label="Open album to pick some" variant="ghost" block onPress={onPickIndividual} testID="album-open" />
+            {fallback}
+          </View>
+        </>
+      )}
+    </View>
+  );
+}
+
+const tabStyle = (on: boolean) => ({
+  minHeight: 44,
+  alignItems: 'center' as const,
+  justifyContent: 'center' as const,
+  borderBottomWidth: 2,
+  borderColor: on ? colors.fg : 'transparent',
+});
+
+function AlbumCard({ album, selected, onPress }: { album: Album; selected: boolean; onPress: () => void }) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityState={{ selected }}
+      accessibilityLabel={`${album.name}, ${album.count} items`}
+      onPress={onPress}
+      testID={`album-card-${album.id}`}
+      style={{
+        flex: 1 / COLUMNS,
+        borderWidth: selected ? 2 : 1,
+        borderColor: selected ? colors.fg : colors.border,
+        borderRadius: radius.md,
+        overflow: 'hidden',
+        backgroundColor: colors.surface,
+      }}
+    >
+      {album.coverUri ? (
+        <Image source={{ uri: album.coverUri }} style={{ aspectRatio: 16 / 10 }} resizeMode="cover" />
+      ) : (
+        <View style={{ aspectRatio: 16 / 10, backgroundColor: colors.border }} />
+      )}
+      <View style={{ padding: spacing.sm }}>
+        <Text style={ui.rowTitle} numberOfLines={1}>{album.name}</Text>
+        <Text style={ui.rowSub}>{album.count} {album.count === 1 ? 'item' : 'items'}</Text>
+      </View>
+      {selected ? (
+        <View
+          testID={`album-check-${album.id}`}
+          style={{ position: 'absolute', top: spacing.sm, right: spacing.sm, width: 26, height: 26, borderRadius: 13, backgroundColor: colors.fg, alignItems: 'center', justifyContent: 'center' }}
+        >
+          <Text style={{ color: colors.onAccent }}>✓</Text>
+        </View>
+      ) : null}
+    </Pressable>
+  );
+}

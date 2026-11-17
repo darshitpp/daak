@@ -4,6 +4,7 @@ import {
   KeyboardAvoidingView,
   Pressable,
   ScrollView,
+  StyleSheet,
   Text,
   TextInput,
   View,
@@ -20,6 +21,7 @@ import { FolderReview, reviewHeights } from '../components/FileTree';
 import { FolderSheet } from '../components/FolderSheet';
 import { memoThumbs, visibleKeys } from '../components/Preview';
 import { Sheet } from '../components/Sheet';
+import { AlbumPicker, type AlbumHost } from './AlbumPicker';
 import { useToast } from '../components/Toast';
 import { Btn, Empty, Note, ProgressBar, Status, deviceLabel, presenceOf, type DeviceNoun } from '../components/ds';
 import type { InboxActions } from '../inbox-actions';
@@ -76,8 +78,11 @@ export function folderPickError(e: unknown): string {
   return "Couldn't prepare this folder. Check that every file in it is on this device and try again.";
 }
 
-/** One picked photo or video, by reference. The host makes the copy at send time. */
-export type MediaRef = { token: string; name: string; size: number | null };
+/**
+ * One picked photo or video, by reference. The host makes the copy at send time.
+ * `iCloud` is true for an album item that must download first.
+ */
+export type MediaRef = { token: string; name: string; size: number | null; iCloud?: boolean };
 
 /** The photo picker of the host. `fits` tells if the whole selection fits the free space. */
 export type MediaHost = {
@@ -88,7 +93,7 @@ export type MediaHost = {
    * Start a send in batches for a selection that does not fit. It resolves when the
    * first batch is copied. Without it the composer shows a toast for such a selection.
    */
-  startLarge?: (peerId: string, refs: MediaRef[]) => Promise<void>;
+  startLarge?: (peerId: string, refs: MediaRef[], opts?: { album?: boolean }) => Promise<void>;
   /**
    * The composer holds these refs now. The host must not give back their
    * access while the composer holds them, also when a large send ends.
@@ -117,6 +122,8 @@ export type BatchRowStatus = {
   bytesTotal: number;
   /** The transfer of the current batch while it is on the wire. */
   transferId?: string;
+  /** The items that could not be read and were left out. */
+  skipped?: number;
 };
 
 /** The host side of the batch row. The host owns the driver. */
@@ -308,6 +315,7 @@ export function ThreadScreen({
   discardPickedCopy,
   pickLabel = 'Add files',
   media,
+  albums,
   batch,
   makeThumbnail,
 }: {
@@ -350,6 +358,11 @@ export function ThreadScreen({
   pickLabel?: string;
   /** The photo picker. When it is set, the add menu has an Add Photos or Videos row. */
   media?: MediaHost;
+  /**
+   * The album verbs of the host. With `media.startLarge` the add menu has an
+   * Albums row. An album send always goes through `startLarge`.
+   */
+  albums?: AlbumHost;
   /** The state of a large send. When it is absent, the thread draws no batch row. */
   batch?: BatchHost;
   /** The thumbnail decoder of the host. When it is absent, a file shows the extension tile. */
@@ -390,6 +403,7 @@ export function ThreadScreen({
   // The listed folder whose tree the review sheet shows. null = the first one. '' = none.
   const [reviewOpen, setReviewOpen] = useState<string | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [albumsOpen, setAlbumsOpen] = useState(false);
   const [preparing, setPreparing] = useState(false);
   const [pickError, setPickError] = useState<string | null>(null);
   // The staged paths that are copies from `onPickFolder`. Only these are discarded.
@@ -702,6 +716,20 @@ export function ThreadScreen({
         });
       })
       .catch((e) => { if (alive.current) setPickError(mediaError(e)); });
+  };
+
+  // An album goes to the batch path as a whole. The picker closes when the
+  // first batch starts. An error shows under the composer.
+  const canAlbums = albums !== undefined && media?.startLarge !== undefined;
+  const sendAlbum = async (refs: MediaRef[]) => {
+    if (!media?.startLarge) return;
+    try {
+      await media.startLarge(peerDeviceId, refs, { album: true });
+    } catch (e) {
+      if (alive.current) setPickError(largeSendError(e));
+      return;
+    }
+    schedule();
   };
 
   // The merged picker of iOS and macOS. iOS copies each pick first, so Send
@@ -1311,6 +1339,11 @@ export function ThreadScreen({
                 <View style={[ui.barFill, { width: `${batchPct}%` }]} />
               </View>
             )}
+            {batchSt.skipped ? (
+              <Text style={ui.hint} testID="batch-skipped">
+                {`${batchSt.skipped} ${batchSt.skipped === 1 ? 'item' : 'items'} could not be read and did not send.`}
+              </Text>
+            ) : null}
             <Text style={ui.hint} numberOfLines={1} testID="batch-speed">
               {batchSpeed
                 ?? (batchSt.transferId === undefined
@@ -1432,6 +1465,9 @@ export function ThreadScreen({
       <Sheet open={menuOpen} title="Add" onClose={() => setMenuOpen(false)}>
         <View style={ui.stackSm}>
           {media ? <MenuRow title="Add Photos or Videos" sub="From your library" onPress={pickMedia} testID="pick-menu-photos" /> : null}
+          {canAlbums ? (
+            <MenuRow title="Albums" sub="Send a whole album" onPress={() => { setMenuOpen(false); setPickError(null); setAlbumsOpen(true); }} testID="pick-menu-albums" />
+          ) : null}
           {pickFilesOrFolders ? (
             <MenuRow title="Files or Folders" sub="Pick anything" onPress={pickAnything} testID="pick-menu-anything" />
           ) : (
@@ -1527,6 +1563,19 @@ export function ThreadScreen({
           {`Nothing has reached ${name} yet. If you stop now, the items stay on this ${deviceNoun}.`}
         </Text>
       </Sheet>
+
+      {albumsOpen && canAlbums && albums ? (
+        // Not a Modal: see Sheet.tsx. The picker covers the thread.
+        <View style={StyleSheet.absoluteFill}>
+          <AlbumPicker
+            host={albums}
+            onClose={() => setAlbumsOpen(false)}
+            onPickIndividual={() => { setAlbumsOpen(false); pickMedia(); }}
+            onSend={sendAlbum}
+            onCancelStaging={() => { if (batch) void Promise.resolve(batch.stop(peerDeviceId)).catch(() => {}); }}
+          />
+        </View>
+      ) : null}
     </View>
   );
 }
