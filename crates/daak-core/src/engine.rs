@@ -3612,10 +3612,21 @@ async fn send_on_session<T: crate::net::FrameTransport + Send>(
     // settles the row: the drain writes paused or failed, `Engine::send_secure`
     // writes failed, and a start resets a killed send to queued.
     let _ = db.set_transfer_state_from(&transfer_id, &["queued", "paused"], "active");
+    // An earlier attempt counted the bytes it wrote into the socket. The
+    // receiver holds whole chunks only, so a resume can start lower. The
+    // reported value never goes below the stored value. The cap keeps it at
+    // or below the total.
+    let floor = db
+        .get_transfer(&transfer_id)
+        .ok()
+        .flatten()
+        .map_or(0, |r| r.bytes_done)
+        .min(total);
     // On a resume, the first progress value is the bytes that the receiver
     // already holds. So the bar starts there and not at 0.
     let r = crate::transfer::send_transfer_resuming(&mut s.conn, manifest, paths, resume, |n| {
         if let Some((done, total)) = gate.add(n, std::time::Instant::now()) {
+            let done = done.max(floor);
             // The stored value follows the events. This is an ABSOLUTE write,
             // because a retry starts again from the held bytes and a delta
             // would overshoot. A direct send may have no row, and then the

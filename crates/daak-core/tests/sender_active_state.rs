@@ -208,8 +208,13 @@ async fn pair() -> Pair {
 
 /// Queue one file of `FILE_LEN` bytes from A to B, with the proxy armed.
 async fn send_held(p: &Pair) -> [u8; 16] {
-    let file = p.src.path().join("two.bin");
-    std::fs::write(&file, bytes_of_len(7, FILE_LEN)).unwrap();
+    send_held_len(p, FILE_LEN).await
+}
+
+/// Queue one file of `len` bytes from A to B, with the proxy armed.
+async fn send_held_len(p: &Pair, len: usize) -> [u8; 16] {
+    let file = p.src.path().join("payload.bin");
+    std::fs::write(&file, bytes_of_len(7, len)).unwrap();
     let me = DeviceRef {
         device_id: [0u8; 16],
         name: "a".into(),
@@ -401,21 +406,40 @@ async fn startup_recovery_clears_a_stale_active_row() {
 
 #[tokio::test]
 async fn resumed_send_never_lowers_bytes_done() {
+    // 32 chunks, much more than the socket buffers hold. So attempt 2 blocks
+    // in the middle of the file while the proxy holds it.
+    let len = CHUNK * 32;
+    let total = len as u64;
     let p = pair().await;
-    let mut a_rx = p.a.events();
-    let id = send_held(&p).await;
+    let id = send_held_len(&p, len).await;
     p.gate.wait_held().await;
     assert_eq!(row(&p.a_db, &id).0, "active");
-    let held_row = row(&p.a_db, &id).1;
+
+    // Attempt 1 reported this value. B holds no full chunk yet, so B holds
+    // much less. On a real link attempt 1 counts the bytes in the socket
+    // buffers, which B never got.
+    let seeded = total - CHUNK as u64;
+    p.a_db.set_bytes_done(&id, seeded).unwrap();
+    let mut a_rx = p.a.events();
 
     // The connection drops inside the first chunk. The re-dial resumes from
-    // the bytes that B holds, which can be fewer than the sender wrote.
+    // the bytes that B holds. The proxy holds attempt 2 too.
+    p.gate.hold_at(HOLD_AT);
     p.gate.cut(false);
+    p.gate.wait_held().await;
+    assert!(row(&p.a_db, &id).1 >= seeded);
+    // The progress gate reports at most once each 100 ms. This wait lets the
+    // next chunk of attempt 2 report a value. It does not stall the receiver:
+    // the proxy does.
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    p.gate.release();
+
     let seen = progress_until(&mut a_rx, id, is_done(id)).await;
-    assert_monotonic_and_capped(&seen, FILE_LEN as u64);
-    if let Some((first, _)) = seen.first() {
-        assert!(*first >= held_row, "{first} < {held_row}");
+    assert!(!seen.is_empty(), "attempt 2 reported no progress");
+    assert_monotonic_and_capped(&seen, total);
+    for (done, _) in &seen {
+        assert!(*done >= seeded, "bytes_done went below {seeded}: {seen:?}");
     }
-    let (state, done, total) = row(&p.a_db, &id);
-    assert_eq!((state.as_str(), done), ("done", total));
+    let (state, done, row_total) = row(&p.a_db, &id);
+    assert_eq!((state.as_str(), done, row_total), ("done", total, total));
 }
