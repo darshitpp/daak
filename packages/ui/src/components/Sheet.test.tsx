@@ -50,6 +50,32 @@ describe('with a SheetProvider', () => {
     expect(screen.queryByText('first')).toBeNull();
   });
 
+  it('a sheet opened from inside a sheet draws over it, and the first sheet comes back when it closes', () => {
+    // The larger preview opens from a row inside the folder sheet.
+    function Inner() {
+      const [open, setOpen] = React.useState(false);
+      return (
+        <>
+          <Text onPress={() => setOpen(true)}>open inner</Text>
+          <Sheet open={open} title="Inner sheet" onClose={() => setOpen(false)} />
+        </>
+      );
+    }
+    render(
+      <SheetProvider>
+        <Sheet open title="Outer sheet" onClose={() => {}}>
+          <Inner />
+        </Sheet>
+      </SheetProvider>,
+    );
+    fireEvent.press(screen.getByText('open inner'));
+    expect(screen.getByText('Inner sheet')).toBeTruthy();
+    expect(screen.getByText('Outer sheet')).toBeTruthy();
+    fireEvent.press(screen.getAllByLabelText('Close')[1]);
+    expect(screen.queryByText('Inner sheet')).toBeNull();
+    expect(screen.getByText('Outer sheet')).toBeTruthy();
+  });
+
   it('removes the sheet when the page that asked for it goes away', () => {
     // The provider stays mounted; only the page unmounts (a route change).
     const tree = (showPage: boolean) => (

@@ -1,19 +1,20 @@
-import React, { useState } from 'react';
-import { Pressable, ScrollView, Text, View, useWindowDimensions } from 'react-native';
+import React from 'react';
+import { Text, useWindowDimensions } from 'react-native';
 import type { ThreadItem } from '@daak/core';
-import { spacing, ui } from '../theme';
+import { ui } from '../theme';
 import { humanBytes } from '../screens/quarantine-facts';
 import {
   folderStateWord,
   folderSub,
-  folderTree,
   isLibraryPath,
   savedLine,
   type FolderPlaces,
   type FolderRow,
-  type TreeNode,
 } from '../screens/thread-groups';
-import { BubbleFill, bubbleKind, clampProgress, fillStyles } from './Bubble';
+import { bubbleKind, clampProgress } from './Bubble';
+import { cleanName } from './clean-name';
+import { FileTree } from './FileTree';
+import type { ThumbFor } from './Preview';
 import { Btn, Note } from './ds';
 import { Sheet } from './Sheet';
 
@@ -62,6 +63,7 @@ export function FolderSheet({
   places,
   library,
   saveFolder,
+  thumb,
 }: {
   row: FolderRow;
   open: boolean;
@@ -78,43 +80,31 @@ export function FolderSheet({
   places: FolderPlaces | null;
   library?: string;
   saveFolder?: string;
+  /** The thumbnail decoder of the thread. A viewable row asks for its thumbnail. */
+  thumb?: ThumbFor;
 }) {
   const { height } = useWindowDimensions();
-  const [folded, setFolded] = useState<ReadonlySet<string>>(new Set());
   const size = humanBytes(row.bytes);
-  const sub = [folderSub(row, size), folderStateWord(row) ?? (row.direction === 'in' ? savedLine(places, library, saveFolder) : null)]
+  const head = [folderSub(row, size), folderStateWord(row) ?? (row.direction === 'in' ? savedLine(places, library, saveFolder) : null)]
     .filter(Boolean)
     .join(' · ');
   const banner = bannerOf(places, row.name, library, saveFolder);
   const tagged = places === 'mixed' && library !== undefined && saveFolder !== undefined;
 
-  const toggle = (path: string) =>
-    setFolded((f) => {
-      const next = new Set(f);
-      if (next.has(path)) next.delete(path);
-      else next.add(path);
-      return next;
-    });
+  const sub = (i: ThreadItem) => {
+    const tag = tagged ? `In ${isLibraryPath(i.destPath) ? library : saveFolder}` : '';
+    return [i.size === null ? '' : humanBytes(i.size), tag].filter(Boolean).join(' · ');
+  };
+  const fillOf = (i: ThreadItem) =>
+    bubbleKind(i) === 'file' && !(i.state === 'done' && i.transferState === 'done') ? clampProgress(percentOf?.(i)) : null;
 
-  const fileRow = (i: ThreadItem, depth: number) => {
-    const name = i.name ?? 'file';
+  const trail = (i: ThreadItem) => {
+    const name = cleanName(i.name ?? 'file');
     const kind = bubbleKind(i);
     const word = fileWord(i);
-    const tag = tagged ? `In ${isLibraryPath(i.destPath) ? library : saveFolder}` : '';
-    const line = [i.size === null ? '' : humanBytes(i.size), tag].filter(Boolean).join(' · ');
     const hasPath = kind === 'file' && i.destPath !== null;
-    const pct = kind === 'file' && !(i.state === 'done' && i.transferState === 'done') ? clampProgress(percentOf?.(i)) : null;
     return (
-      <View
-        key={`f:${i.itemIndex}`}
-        testID={`folder-file-${i.group?.rel ?? name}`}
-        style={[ui.listRow, { paddingLeft: depth * spacing.lg }, pct !== null ? fillStyles.clip : null]}
-      >
-        {pct !== null ? <BubbleFill testID={`folder-file-fill-${i.group?.rel ?? name}`} progress={pct} failed={false} done={false} /> : null}
-        <View style={ui.fill}>
-          <Text style={ui.rowTitle} numberOfLines={1} ellipsizeMode="middle">{name}</Text>
-          {line !== '' ? <Text style={ui.rowSub}>{line}</Text> : null}
-        </View>
+      <>
         {word !== null ? <Text style={kind === 'failed' || kind === 'held' ? ui.bubbleState : ui.hint}>{word}</Text> : null}
         {kind === 'failed' && i.direction === 'out' ? (
           <Btn label="Retry" accessibilityLabel={`Retry sending ${name}`} size="sm" variant="quiet" onPress={() => onRetry(i)} />
@@ -128,35 +118,14 @@ export function FolderSheet({
         {hasPath && onShare && (canShare?.(i) ?? true) ? (
           <Btn label="Share" accessibilityLabel={`Share ${name}`} size="sm" variant="quiet" onPress={() => onShare(i)} />
         ) : null}
-      </View>
+      </>
     );
   };
-
-  const nodes = (list: TreeNode[], depth: number, parent: string): React.ReactNode[] =>
-    list.flatMap((n) => {
-      if (n.kind === 'file') return [fileRow(n.item, depth)];
-      const path = parent === '' ? n.name : `${parent}/${n.name}`;
-      const shut = folded.has(path);
-      return [
-        <Pressable
-          key={`d:${path}`}
-          testID={`folder-dir-${path}`}
-          accessibilityRole="button"
-          accessibilityLabel={`Folder ${n.name}`}
-          accessibilityState={{ expanded: !shut }}
-          onPress={() => toggle(path)}
-          style={({ pressed }) => [ui.listRow, { paddingLeft: depth * spacing.lg }, pressed ? ui.pressed : null]}
-        >
-          <Text style={ui.rowTitle} numberOfLines={1}>{`${n.name}/`}</Text>
-        </Pressable>,
-        ...(shut ? [] : nodes(n.children, depth + 1, path)),
-      ];
-    });
 
   return (
     <Sheet
       open={open}
-      title={row.name}
+      title={cleanName(row.name)}
       onClose={onClose}
       actions={
         <>
@@ -167,14 +136,12 @@ export function FolderSheet({
         </>
       }
     >
-      <Text style={ui.hint}>{sub}</Text>
+      <Text style={ui.hint}>{head}</Text>
       {banner !== null ? (
         <Note body={banner} tone={places === 'library-failed' ? 'err' : 'plain'} testID="folder-banner" />
       ) : null}
       {row.cut ? <Text style={ui.hint}>{`Showing the first ${row.children.length} of ${row.files} files`}</Text> : null}
-      <ScrollView style={{ maxHeight: Math.min(320, height * 0.4) }}>
-        <View style={ui.list}>{nodes(folderTree(row.children), 0, '')}</View>
-      </ScrollView>
+      <FileTree items={row.children} maxHeight={Math.min(320, height * 0.4)} thumb={thumb} sub={sub} trail={trail} fillOf={fillOf} />
     </Sheet>
   );
 }

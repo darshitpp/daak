@@ -201,6 +201,19 @@ export function folderTree(children: ThreadItem[]): TreeNode[] {
   return root;
 }
 
+/**
+ * The staged files of a folder as minimal sent items, so `folderTree` builds
+ * the tree of the review sheet. `path` is below the folder. `root` is the
+ * folder, so that a row can ask for a thumbnail of the full path.
+ */
+export function pathsToThreadItems(paths: { path: string; size: number }[], root?: string): ThreadItem[] {
+  return paths.map(({ path, size }, itemIndex) => ({
+    transferId: '', itemIndex, direction: 'out', type: 'file', name: path.split('/').pop() ?? path, size, text: null,
+    state: 'pending', destPath: root === undefined ? path : `${root}/${path}`, at: 0, transferState: 'queued', error: null,
+    group: { name: '', rel: path, files: paths.length, bytes: 0 },
+  }));
+}
+
 /** A path in Photos (iOS) or in the Android media store. Task 10 pins both formats. */
 export function isLibraryPath(destPath: string | null): boolean {
   return destPath !== null && (destPath.startsWith('photos:') || destPath.startsWith('content://media/'));

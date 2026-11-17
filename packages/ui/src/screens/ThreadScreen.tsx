@@ -16,6 +16,7 @@ import type { DaakEvent, DeviceInfo, ThreadItem, TransferSummary } from '@daak/c
 import { useEngine } from '../EngineContext';
 import { Bubble, bubbleKind } from '../components/Bubble';
 import { FolderBubble, PillBubble } from '../components/FolderBubble';
+import { FolderReview } from '../components/FileTree';
 import { FolderSheet } from '../components/FolderSheet';
 import { memoThumbs, visibleKeys } from '../components/Preview';
 import { Sheet } from '../components/Sheet';
@@ -29,6 +30,9 @@ import { deviceStatus, useDevice, useDevicesLoad } from '../state/store';
 import { itemPercents } from '../state/progress';
 import { EMPTY_THREAD, itemKey, mergeThread, prependOlder, type ThreadView } from './thread-merge';
 import { folderPlaces, groupThread, rowKey, rowTransferId, savedLine, type FolderRow, type PillRow, type Row } from './thread-groups';
+
+/** A staged folder. With `list` (paths below the folder) the review sheet shows its tree. */
+type StagedFolder = { files: number; bytes: number; list?: { path: string; size: number }[] };
 
 const PAGE = 50;
 // More staged files than this fold into one summary chip. The composer must keep a fixed height.
@@ -328,7 +332,8 @@ export function ThreadScreen({
    */
   onPickFolder?: () => Promise<string | null>;
   /** The file count and the size of a folder. Null for a path that is not a folder. */
-  folderStats?: (path: string) => Promise<{ files: number; bytes: number } | null>;
+  /** The count and size of a folder. Task 10b adds `list`, the files below it, for the review tree. */
+  folderStats?: (path: string) => Promise<StagedFolder | null>;
   /** Deletes a copy that `onPickFolder` made. */
   discardPickedCopy?: (path: string) => Promise<void>;
   /** The label of the add button when there is no folder menu. */
@@ -371,7 +376,7 @@ export function ThreadScreen({
   // closed. Only a tap changes it: a new item or a receive does not.
   const [openPills, setOpenPills] = useState<ReadonlySet<string>>(() => new Set());
   // The staged folders: path to file count and size.
-  const [folders, setFolders] = useState<Record<string, { files: number; bytes: number }>>({});
+  const [folders, setFolders] = useState<Record<string, StagedFolder>>({});
   const [menuOpen, setMenuOpen] = useState(false);
   const [preparing, setPreparing] = useState(false);
   const [pickError, setPickError] = useState<string | null>(null);
@@ -611,7 +616,7 @@ export function ThreadScreen({
     if (!folderStats) return;
     const got = await Promise.all(paths.map((p) => folderStats(p).catch(() => null)));
     if (!alive.current) return;
-    const found: Record<string, { files: number; bytes: number }> = {};
+    const found: Record<string, StagedFolder> = {};
     const empty: string[] = [];
     paths.forEach((p, i) => {
       const g = got[i];
@@ -1353,7 +1358,7 @@ export function ThreadScreen({
       >
         <ScrollView style={{ maxHeight: Math.min(320, windowHeight * 0.4) }} keyboardShouldPersistTaps="handled">
           <View style={ui.list}>
-            {files.map((p) => (
+            {files.filter((p) => folders[p]?.list === undefined).map((p) => (
               <View key={p} style={ui.listRow}>
                 {folders[p] ? (
                   // A folder is one row. The sheet does not list its files.
@@ -1385,6 +1390,24 @@ export function ThreadScreen({
             ))}
           </View>
         </ScrollView>
+        {/* A folder with a file list shows its tree. The tree is a virtual list, so it stays outside the ScrollView. */}
+        {files.map((p) => {
+          const f = folders[p];
+          if (f?.list === undefined) return null;
+          return (
+            <FolderReview
+              key={p}
+              name={base(p)}
+              count={f.files}
+              bytes={f.bytes}
+              files={f.list}
+              root={p}
+              thumb={thumb}
+              maxHeight={Math.min(320, windowHeight * 0.4)}
+              action={<Btn label="Remove" accessibilityLabel={`Remove ${base(p)}`} size="sm" variant="quiet" testID={`review-remove-${base(p)}`} onPress={() => remove(p)} />}
+            />
+          );
+        })}
       </Sheet>
 
       {openFolder !== undefined ? (
@@ -1406,6 +1429,7 @@ export function ThreadScreen({
           percentOf={live.get(openFolder.transferId)?.percentOf}
           library={library}
           saveFolder={saveFolder}
+          thumb={thumb}
         />
       ) : null}
 

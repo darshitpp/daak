@@ -1170,6 +1170,25 @@ describe('ThreadScreen folder staging', () => {
     expect(screen.getByTestId('remove-album')).toBeTruthy();
   });
 
+  it('shows the file tree in the review sheet when the host gives the file list', async () => {
+    const list = [{ path: 'notes.txt', size: 100 }, { path: 'pics/beach.jpg', size: 2048 }];
+    const makeThumbnail = jest.fn(async () => null);
+    const host = phone({ folderStats: jest.fn(async (p: string) => (p === COPY ? { ...STATS, list } : null)), makeThumbnail });
+    mount(fakeEngine([peer]), host);
+    await screen.findByText('Nothing here yet');
+    await stageFolder();
+    fireEvent.press(screen.getByTestId('open-album'));
+    expect(await screen.findByTestId('file-tree')).toBeTruthy();
+    expect(screen.getByText('12 files · 34.0 MB')).toBeTruthy();
+    expect(screen.getByText('notes.txt')).toBeTruthy();
+    expect(screen.getByText('pics/')).toBeTruthy();
+    expect(screen.getByText('beach.jpg')).toBeTruthy();
+    // No row was viewable, so no decode ran.
+    expect(makeThumbnail).not.toHaveBeenCalled();
+    fireEvent.press(screen.getByTestId('review-remove-album'));
+    await waitFor(() => expect(host.discardPickedCopy).toHaveBeenCalledWith(COPY));
+  });
+
   it('lists a folder as one row in the review sheet', async () => {
     const host = phone();
     const fileSizes = jest.fn(async (p: string[]) => p.map(() => 1024));

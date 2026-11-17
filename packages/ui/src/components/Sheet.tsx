@@ -14,19 +14,29 @@ import { ui } from '../theme';
  * Without a provider (a test, or a host that has none) the sheet draws in
  * place.
  */
-type Slot = { id: symbol; node: React.ReactNode } | null;
+type Slot = { id: symbol; key: number; node: React.ReactNode };
 type Host = { show: (id: symbol, node: React.ReactNode) => void; hide: (id: symbol) => void };
 
 const SheetHost = createContext<Host | null>(null);
 
-/** Draws the one open sheet above everything inside it. Mount it once, near the root. */
+/** Draws the open sheets above everything inside it, the newest on top. Mount it once, near the root. */
 export function SheetProvider({ children }: { children: React.ReactNode }) {
-  const [slot, setSlot] = useState<Slot>(null);
+  // A stack: a sheet that opens from inside an open sheet (the larger preview
+  // of a folder row) draws over it. The first sheet stays mounted below.
+  const [slots, setSlots] = useState<Slot[]>([]);
+  const next = useRef(0);
   // Stable, so a sheet that reads the context never re-renders for a slot change.
   const host = useMemo<Host>(
     () => ({
-      show: (id, node) => setSlot({ id, node }),
-      hide: (id) => setSlot((s) => (s !== null && s.id === id ? null : s)),
+      show: (id, node) =>
+        setSlots((s) => {
+          const at = s.findIndex((x) => x.id === id);
+          if (at < 0) return [...s, { id, key: (next.current += 1), node }];
+          const out = [...s];
+          out[at] = { ...s[at], node };
+          return out;
+        }),
+      hide: (id) => setSlots((s) => (s.some((x) => x.id === id) ? s.filter((x) => x.id !== id) : s)),
     }),
     [],
   );
@@ -34,7 +44,7 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
     <SheetHost.Provider value={host}>
       <View style={styles.root}>
         {children}
-        {slot !== null ? <View style={StyleSheet.absoluteFill}>{slot.node}</View> : null}
+        {slots.map((slot) => <View key={slot.key} style={StyleSheet.absoluteFill}>{slot.node}</View>)}
       </View>
     </SheetHost.Provider>
   );

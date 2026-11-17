@@ -10,10 +10,12 @@ import {
   folderTree,
   groupThread,
   isLibraryPath,
+  pathsToThreadItems,
   rowKey,
   rowTransferId,
   savedLine,
   type FolderRow,
+  type TreeNode,
   type PillRow,
   type Row,
 } from './thread-groups';
@@ -147,6 +149,56 @@ describe('folderTree', () => {
     const deeper = sub.children[0];
     if (deeper.kind !== 'dir') throw new Error('deeper is not a dir');
     expect(deeper.children).toEqual([{ kind: 'file', item: deep }]);
+  });
+});
+
+/** The names, rels, and sizes of a tree, without the item fields that the adapter cannot know. */
+const shape = (nodes: TreeNode[]): unknown[] =>
+  nodes.map((n) => (n.kind === 'dir' ? { dir: n.name, children: shape(n.children) } : { rel: n.item.group?.rel, name: n.item.name, size: n.item.size }));
+
+describe('pathsToThreadItems', () => {
+  it('the adapter and folderTree give the same tree', () => {
+    const rels = ['b/two.png', 'top.txt', 'a/x/one.mov', 'a/three.pdf'];
+    const items = rels.map((rel, i) => child(rel, { itemIndex: i }));
+    const paths = rels.map((rel) => ({ path: rel, size: 1000 }));
+    const fromItems = folderTree(items);
+    const fromPaths = folderTree(pathsToThreadItems(paths));
+    expect(shape(fromPaths)).toEqual(shape(fromItems));
+    expect(shape(fromPaths)).toEqual([
+      { dir: 'a', children: [{ rel: 'a/three.pdf', name: 'three.pdf', size: 1000 }, { dir: 'x', children: [{ rel: 'a/x/one.mov', name: 'one.mov', size: 1000 }] }] },
+      { dir: 'b', children: [{ rel: 'b/two.png', name: 'two.png', size: 1000 }] },
+      { rel: 'top.txt', name: 'top.txt', size: 1000 },
+    ]);
+  });
+
+  it('deep nesting', () => {
+    const rel = `${Array.from({ length: 10 }, (_, i) => `d${i}`).join('/')}/leaf.txt`;
+    let level = folderTree(pathsToThreadItems([{ path: rel, size: 5 }]));
+    for (let i = 0; i < 10; i += 1) {
+      const n = level[0];
+      if (n.kind !== 'dir') throw new Error(`level ${i} is not a dir`);
+      expect(n.name).toBe(`d${i}`);
+      level = n.children;
+    }
+    expect(level).toHaveLength(1);
+    expect(level[0].kind === 'file' && level[0].item.name).toBe('leaf.txt');
+  });
+
+  it('a Unicode path', () => {
+    const rels = ['фото/日本語 ✓.jpg', 'фото/émoji 😀.png'];
+    const tree = folderTree(pathsToThreadItems(rels.map((path) => ({ path, size: 1 }))));
+    expect(shape(tree)).toEqual(shape(folderTree(rels.map((rel, i) => child(rel, { itemIndex: i, size: 1 })))));
+    const dir = tree[0];
+    if (dir.kind !== 'dir') throw new Error('not a dir');
+    expect(dir.name).toBe('фото');
+    expect(dir.children.map((n) => n.kind === 'file' && n.item.name)).toEqual(['émoji 😀.png', '日本語 ✓.jpg']);
+  });
+
+  it('a folder root gives each item its full path', () => {
+    const [item] = pathsToThreadItems([{ path: 'sub/a.jpg', size: 7 }], '/copies/album');
+    expect(item.destPath).toBe('/copies/album/sub/a.jpg');
+    expect(item.group?.rel).toBe('sub/a.jpg');
+    expect(item.direction).toBe('out');
   });
 });
 
