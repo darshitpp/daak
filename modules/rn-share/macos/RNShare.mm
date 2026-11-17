@@ -410,6 +410,7 @@ RCT_EXPORT_METHOD(pickDocuments : (BOOL)multiple resolve : (RCTPromiseResolveBlo
   panel.allowsMultipleSelection = multiple;
   // The user can pick a folder as well as files. NSURL.path gives the folder's
   // path, and the engine sends the whole tree.
+  panel.canChooseFiles = YES;
   panel.canChooseDirectories = YES;
   // A REPLACING panel: the previous one is held so it is not deallocated under
   // the sheet, and replaced by the next pick, exactly like _picker above.
@@ -471,6 +472,32 @@ RCT_EXPORT_METHOD(pickDocuments : (BOOL)multiple resolve : (RCTPromiseResolveBlo
     [panel runModal];
     resolvePaths();
   }
+}
+
+// The merged Files or Folders picker. The same panel as pickDocuments, with
+// more than one item. The answer is the JSON text of { files, folders }, the
+// shape of the iOS merged picker, or null on Cancel. macOS makes no copy: the
+// engine reads each path in place. Never rejects.
+RCT_EXPORT_METHOD(pickFilesOrFolders : (RCTPromiseResolveBlock)resolve reject : (RCTPromiseRejectBlock)reject) {
+  [self pickDocuments:YES
+              resolve:^(id result) {
+                NSArray<NSString *> *paths = [result isKindOfClass:[NSArray class]] ? result : @[];
+                if (paths.count == 0) {
+                  resolve([NSNull null]);
+                  return;
+                }
+                NSMutableArray<NSString *> *files = [NSMutableArray array];
+                NSMutableArray<NSString *> *folders = [NSMutableArray array];
+                for (NSString *path in paths) {
+                  BOOL isDir = NO;
+                  if (![NSFileManager.defaultManager fileExistsAtPath:path isDirectory:&isDir]) continue;
+                  [(isDir ? folders : files) addObject:path];
+                }
+                NSData *data = [NSJSONSerialization dataWithJSONObject:@{@"files" : files, @"folders" : folders} options:0 error:nil];
+                NSString *json = data != nil ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
+                resolve(json != nil ? json : (id)[NSNull null]);
+              }
+               reject:reject];
 }
 
 // A JPEG thumbnail of `path` in `<caches>/thumbs`, as a `file://` URI, or null.

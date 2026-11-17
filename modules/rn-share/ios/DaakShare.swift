@@ -120,6 +120,27 @@ class DaakShare: NSObject {
     }
   }
 
+  /// Ask for files and folders in one picker. Each picked folder is copied as
+  /// `pickFolder` copies it. Each picked file is copied into its own slot in
+  /// `<caches>/daak-send`, so `discardPickedCopy` deletes it alone. Resolves the
+  /// JSON text of `{ files, folders }` with the paths of the copies, or nil on
+  /// cancel. Rejects with the codes of `pickFolder`. A failure deletes every copy.
+  @objc func pickFilesOrFolders(_ resolve: @escaping RCTPromiseResolveBlock,
+                                reject: @escaping RCTPromiseRejectBlock) {
+    DispatchQueue.main.async {
+      guard let root = Self.rootViewController() else {
+        reject("E_NO_VC", "no root view controller", nil); return
+      }
+      let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item, .folder])
+      picker.allowsMultipleSelection = true
+      let delegate = MergedPickerDelegate(resolve: resolve, reject: reject)
+      picker.delegate = delegate
+      // The picker holds its delegate weakly. The picker keeps this one alive.
+      objc_setAssociatedObject(picker, &mergedPickerDelegateKey, delegate, .OBJC_ASSOCIATION_RETAIN)
+      root.present(picker, animated: true)
+    }
+  }
+
   /// Ask for photos and videos. Resolves the JSON text of
   /// `[{ token, name, size }]`. The pick copies no bytes. A cancel gives `[]`.
   /// Rejects `E_PICK_BUSY` when a pick is open, and `E_TOO_MANY` for more than
@@ -628,16 +649,24 @@ final class FolderPickerDelegate: NSObject, UIDocumentPickerDelegate {
     DispatchQueue.global(qos: .userInitiated).async {
       do {
         resolve(try Self.copyPickedFolder(folder).path)
-      } catch FolderCopyError.noSpace(let needed) {
-        reject("NO_SPACE", "NO_SPACE:\(needed)", nil)
-      } catch FolderCopyError.empty {
-        reject("EMPTY", "EMPTY", nil)
-      } catch FolderCopyError.notDownloaded {
-        reject("NOT_DOWNLOADED", "NOT_DOWNLOADED", nil)
       } catch {
-        NSLog("Daak: E_COPY: the picked folder could not be copied (\((error as NSError).domain) \((error as NSError).code))")
-        reject("E_COPY", "the folder could not be copied", nil)
+        Self.rejectCopy(error, reject)
       }
+    }
+  }
+
+  /// Reject with the code of a failed copy. The message holds no path.
+  static func rejectCopy(_ error: Error, _ reject: RCTPromiseRejectBlock) {
+    switch error {
+    case FolderCopyError.noSpace(let needed):
+      reject("NO_SPACE", "NO_SPACE:\(needed)", nil)
+    case FolderCopyError.empty:
+      reject("EMPTY", "EMPTY", nil)
+    case FolderCopyError.notDownloaded:
+      reject("NOT_DOWNLOADED", "NOT_DOWNLOADED", nil)
+    default:
+      NSLog("Daak: E_COPY: the picked folder could not be copied (\((error as NSError).domain) \((error as NSError).code))")
+      reject("E_COPY", "the folder could not be copied", nil)
     }
   }
 
@@ -719,6 +748,97 @@ final class FolderPickerDelegate: NSObject, UIDocumentPickerDelegate {
         out.append(Entry(src: child, parts: p, isDir: false, size: Int64(v.fileSize ?? 0)))
       }
     }
+  }
+}
+
+private var mergedPickerDelegateKey: UInt8 = 0
+
+/// The delegate of `pickFilesOrFolders`. iOS gives a folder and a file in the
+/// same list, so each URL is sorted by its directory flag.
+final class MergedPickerDelegate: NSObject, UIDocumentPickerDelegate {
+  let resolve: RCTPromiseResolveBlock
+  let reject: RCTPromiseRejectBlock
+  init(resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock) {
+    self.resolve = resolve; self.reject = reject
+  }
+
+  func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+    if urls.isEmpty { resolve(Self.json([], [])); return }
+    let resolve = self.resolve
+    let reject = self.reject
+    // The copy can take minutes. It must not block the main thread.
+    DispatchQueue.global(qos: .userInitiated).async {
+      let fm = FileManager.default
+      var files: [String] = []
+      var folders: [String] = []
+      // The slot of each copy, so a failure deletes all of them.
+      var made: [URL] = []
+      do {
+        for url in urls {
+          if Self.isFolder(url) {
+            let copy = try FolderPickerDelegate.copyPickedFolder(url)
+            made.append(copy.deletingLastPathComponent())
+            folders.append(copy.path)
+          } else if let copy = try Self.copyPickedFile(url) {
+            made.append(copy.deletingLastPathComponent())
+            files.append(copy.path)
+          }
+        }
+        resolve(Self.json(files, folders))
+      } catch {
+        made.forEach { try? fm.removeItem(at: $0) }
+        FolderPickerDelegate.rejectCopy(error, reject)
+      }
+    }
+  }
+
+  // Cancel starts no copy, so nothing is on disk to delete.
+  func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { resolve(nil) }
+
+  /// True for a folder. The scope opens for the read and closes after it.
+  static func isFolder(_ url: URL) -> Bool {
+    let opened = url.startAccessingSecurityScopedResource()
+    defer { if opened { url.stopAccessingSecurityScopedResource() } }
+    let v = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+    if v?.isSymbolicLink == true { return false }
+    return v?.isDirectory == true
+  }
+
+  /// Copy one picked file into `<caches>/daak-send/<uuid>/<name>`. Returns nil
+  /// for a symlink or an item that is not a regular file, so the copy cannot
+  /// leave the picked item. An iCloud placeholder throws `notDownloaded`.
+  /// Any failure deletes the slot.
+  static func copyPickedFile(_ file: URL) throws -> URL? {
+    let opened = file.startAccessingSecurityScopedResource()
+    defer { if opened { file.stopAccessingSecurityScopedResource() } }
+    let fm = FileManager.default
+    if FolderPickerDelegate.isICloudPlaceholder(file.lastPathComponent) { throw FolderCopyError.notDownloaded }
+    let v = try file.resourceValues(forKeys: [.isSymbolicLinkKey, .isRegularFileKey, .fileSizeKey])
+    if v.isSymbolicLink == true || v.isRegularFile != true { return nil }
+    let size = Int64(v.fileSize ?? 0)
+    let needed = Int64((Double(size) * 1.1).rounded(.up))
+    let caches = fm.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+    let free = (try? caches.resourceValues(
+      forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?
+      .volumeAvailableCapacityForImportantUsage
+    // An unknown free space is not a refusal. A full disk fails the copy.
+    if let free, free < needed { throw FolderCopyError.noSpace(needed) }
+    let slot = DaakShare.newSendSlot()
+    do {
+      try fm.createDirectory(at: slot, withIntermediateDirectories: true)
+      let target = slot.appendingPathComponent(DaakShare.safeLeaf(file.lastPathComponent))
+      try fm.copyItem(at: file, to: target)
+      return target
+    } catch {
+      try? fm.removeItem(at: slot)
+      throw error
+    }
+  }
+
+  /// The JSON text of the result. JavaScript reads it with `parsePicked`.
+  static func json(_ files: [String], _ folders: [String]) -> String? {
+    guard let data = try? JSONSerialization.data(withJSONObject: ["files": files, "folders": folders]) else { return nil }
+    return String(data: data, encoding: .utf8)
   }
 }
 

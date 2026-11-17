@@ -1918,7 +1918,7 @@ describe('ThreadScreen progress in the bubbles', () => {
   });
 });
 
-// Task 8: Add photos and the simple path.
+// Task 8: Add Photos or Videos and the simple path.
 describe('ThreadScreen add photos', () => {
   afterEach(async () => { await settle(0); });
 
@@ -1942,15 +1942,15 @@ describe('ThreadScreen add photos', () => {
     return screen.findByText('a.jpg');
   };
 
-  it('the sheet shows Add photos only when media is set', async () => {
+  it('the sheet shows Add Photos or Videos only when media is set', async () => {
     mount(fakeEngine([peer]), host());
     await screen.findByText('Nothing here yet');
     fireEvent.press(screen.getByTestId('pick-files'));
     expect(screen.getByTestId('pick-menu-photos')).toBeTruthy();
-    expect(screen.getByText('Add photos')).toBeTruthy();
+    expect(screen.getByText('Add Photos or Videos')).toBeTruthy();
   });
 
-  it('no media prop shows no Add photos button', async () => {
+  it('no media prop shows no Add Photos or Videos button', async () => {
     const { media: _unused, ...rest } = host();
     mount(fakeEngine([peer]), rest);
     await screen.findByText('Nothing here yet');
@@ -2701,5 +2701,148 @@ describe('ThreadScreen batch row', () => {
     mount(fakeEngine([peer]));
     await screen.findByText('Nothing here yet');
     expect(screen.queryByTestId('batch-row')).toBeNull();
+  });
+});
+
+// Task 11: the rows of the Add sheet. The host decides the rows with a
+// capability, not with a platform check.
+describe('ThreadScreen add sheet rows', () => {
+  afterEach(async () => { await settle(0); });
+
+  const COPY = '/c/daak-send/U1/album';
+  const STATS = { files: 12, bytes: 34 * 1024 * 1024 };
+  const media = () => ({
+    pick: jest.fn<Promise<MediaRef[]>, []>(async () => []),
+    materialize: jest.fn<Promise<string>, [string]>(async (t) => `/c/daak-send/${t}`),
+    fits: jest.fn<Promise<boolean>, [MediaRef[]]>(async () => true),
+  });
+  type Picked = { files: string[]; folders: string[] } | null;
+  const merged = (over: Partial<React.ComponentProps<typeof ThreadScreen>> = {}) => ({
+    media: media(),
+    folderStats: jest.fn(async (p: string) => (p === COPY ? STATS : null)),
+    discardPickedCopy: jest.fn(async () => {}),
+    ...over,
+    pickFilesOrFolders: jest.fn<Promise<Picked>, []>(async () => null),
+  });
+
+  it('Android shows 3 rows', async () => {
+    mount(fakeEngine([peer]), {
+      media: media(),
+      onPickFiles: async () => [],
+      onPickFolder: async () => null,
+    });
+    await screen.findByText('Nothing here yet');
+    fireEvent.press(screen.getByTestId('pick-files'));
+    expect(screen.getByTestId('pick-menu-photos')).toBeTruthy();
+    expect(screen.getByTestId('pick-menu-files')).toBeTruthy();
+    expect(screen.getByTestId('pick-menu-folder')).toBeTruthy();
+    expect(screen.queryByTestId('pick-menu-anything')).toBeNull();
+    expect(screen.getByText('Add Photos or Videos')).toBeTruthy();
+    expect(screen.getByText('From your library')).toBeTruthy();
+    expect(screen.getByText('Files')).toBeTruthy();
+    expect(screen.getByText('Pick one or more files')).toBeTruthy();
+    expect(screen.getByText('Folder')).toBeTruthy();
+    expect(screen.getByText('Send a whole folder')).toBeTruthy();
+  });
+
+  it('iOS and macOS show 2 rows', async () => {
+    // The iOS host also gives the separate pickers. The merged picker wins.
+    const host = merged({ onPickFiles: jest.fn(async () => []), onPickFolder: jest.fn(async () => null) });
+    mount(fakeEngine([peer]), host);
+    await screen.findByText('Nothing here yet');
+    fireEvent.press(screen.getByTestId('pick-files'));
+    expect(screen.getByTestId('pick-menu-photos')).toBeTruthy();
+    expect(screen.getByTestId('pick-menu-anything')).toBeTruthy();
+    expect(screen.queryByTestId('pick-menu-files')).toBeNull();
+    expect(screen.queryByTestId('pick-menu-folder')).toBeNull();
+    expect(screen.getByText('Add Photos or Videos')).toBeTruthy();
+    expect(screen.getByText('Files or Folders')).toBeTruthy();
+    expect(screen.getByText('Pick anything')).toBeTruthy();
+    fireEvent.press(screen.getByTestId('pick-menu-anything'));
+    await waitFor(() => expect(host.pickFilesOrFolders).toHaveBeenCalledTimes(1));
+    expect(host.onPickFiles).not.toHaveBeenCalled();
+    expect(host.onPickFolder).not.toHaveBeenCalled();
+  });
+
+  it('the merged picker opens at once when the host gives no photo picker', async () => {
+    const host = merged({ media: undefined, pickLabel: 'Add files or folders' });
+    host.pickFilesOrFolders.mockResolvedValueOnce({ files: ['/Users/d/a.pdf'], folders: [] });
+    mount(fakeEngine([peer]), host);
+    fireEvent.press(await screen.findByText('Add files or folders'));
+    expect(host.pickFilesOrFolders).toHaveBeenCalledTimes(1);
+    expect(await screen.findByText('a.pdf')).toBeTruthy();
+  });
+
+  it('the merged picker handles cancel, empty, files only, folder only, and mixed', async () => {
+    const host = merged();
+    const engine = fakeEngine([peer]);
+    const send = jest.spyOn(engine, 'send');
+    mount(engine, host);
+    await screen.findByText('Nothing here yet');
+    const pickAnything = async (r: Picked) => {
+      host.pickFilesOrFolders.mockResolvedValueOnce(r);
+      fireEvent.press(screen.getByTestId('pick-files'));
+      fireEvent.press(screen.getByTestId('pick-menu-anything'));
+      await waitFor(() => expect(screen.queryByTestId('prepare-chip')).toBeNull());
+      await settle(0);
+    };
+
+    // Cancel: nothing is staged, and no error shows.
+    await pickAnything(null);
+    expect(screen.queryByTestId('pick-error')).toBeNull();
+    expect(screen.getByTestId('send')).toBeDisabled();
+
+    // Empty: the same as Cancel.
+    await pickAnything({ files: [], folders: [] });
+    expect(screen.queryByTestId('pick-error')).toBeNull();
+    expect(screen.getByTestId('send')).toBeDisabled();
+    expect(host.folderStats).not.toHaveBeenCalled();
+
+    // Files only.
+    await pickAnything({ files: ['/c/daak-send/F1/a.pdf'], folders: [] });
+    expect(screen.getByText('a.pdf')).toBeTruthy();
+    expect(screen.getByTestId('send')).not.toBeDisabled();
+
+    // Folder only: one folder chip with the count from folderStats.
+    await pickAnything({ files: [], folders: [COPY] });
+    expect(await screen.findByText('album · 12 files')).toBeTruthy();
+    expect(host.folderStats).toHaveBeenCalledWith(COPY);
+
+    // Mixed: the files and the folder each stage, and a repeat does not stage twice.
+    await pickAnything({ files: ['/c/daak-send/F2/b.txt', '/c/daak-send/F1/a.pdf'], folders: [COPY] });
+    expect(screen.getByText('b.txt')).toBeTruthy();
+    expect(screen.getAllByText('a.pdf')).toHaveLength(1);
+    expect(screen.getAllByText('album · 12 files')).toHaveLength(1);
+    expect(send).not.toHaveBeenCalled();
+
+    // Each picked path is a private copy, so a removal discards it.
+    fireEvent.press(screen.getByTestId('remove-album'));
+    await waitFor(() => expect(host.discardPickedCopy).toHaveBeenCalledWith(COPY));
+    fireEvent.press(screen.getByLabelText('Remove b.txt'));
+    await waitFor(() => expect(host.discardPickedCopy).toHaveBeenCalledWith('/c/daak-send/F2/b.txt'));
+  });
+
+  it('the merged picker shows the copy error and stages nothing', async () => {
+    const host = merged();
+    host.pickFilesOrFolders.mockRejectedValueOnce(new Error('NOT_DOWNLOADED'));
+    mount(fakeEngine([peer]), host);
+    await screen.findByText('Nothing here yet');
+    fireEvent.press(screen.getByTestId('pick-files'));
+    fireEvent.press(screen.getByTestId('pick-menu-anything'));
+    expect(await screen.findByTestId('pick-error')).toBeTruthy();
+    expect(screen.getByText(/not downloaded yet/)).toBeTruthy();
+    expect(screen.getByTestId('send')).toBeDisabled();
+  });
+
+  it('the merged picker refuses a folder that it cannot measure and discards it', async () => {
+    const host = merged();
+    host.pickFilesOrFolders.mockResolvedValueOnce({ files: [], folders: ['/c/daak-send/U9/bad'] });
+    mount(fakeEngine([peer]), host);
+    await screen.findByText('Nothing here yet');
+    fireEvent.press(screen.getByTestId('pick-files'));
+    fireEvent.press(screen.getByTestId('pick-menu-anything'));
+    expect(await screen.findByTestId('pick-error')).toBeTruthy();
+    await waitFor(() => expect(host.discardPickedCopy).toHaveBeenCalledWith('/c/daak-send/U9/bad'));
+    expect(screen.queryByText('bad')).toBeNull();
   });
 });

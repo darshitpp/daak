@@ -1,4 +1,7 @@
 import NativeDaakShare from '@daak/rn-share';
+import { parsePicked, type PickedItems } from './picked';
+
+export type { PickedItems } from './picked';
 
 export interface ShareRequest { text?: string; urls?: string[]; mime?: string }
 
@@ -37,17 +40,40 @@ export async function pickFolder(): Promise<string | null> {
   try {
     return (await NativeDaakShare.pickFolder()) ?? null;
   } catch (e) {
-    const err = e as { code?: unknown; message?: unknown };
-    const message = typeof err.message === 'string' ? err.message : '';
-    if (err.code === 'NO_SPACE' && !message.startsWith('NO_SPACE:')) {
-      throw new Error(`NO_SPACE:${message}`);
-    }
-    if (err.code === 'EMPTY' && message !== 'EMPTY') throw new Error('EMPTY');
-    if (err.code === 'NOT_DOWNLOADED' && message !== 'NOT_DOWNLOADED') {
-      throw new Error('NOT_DOWNLOADED');
-    }
-    throw e;
+    throw copyError(e);
   }
+}
+
+/** The error of a folder copy, with the code in the message. Other errors pass through. */
+function copyError(e: unknown): unknown {
+  const err = e as { code?: unknown; message?: unknown };
+  const message = typeof err.message === 'string' ? err.message : '';
+  if (err.code === 'NO_SPACE' && !message.startsWith('NO_SPACE:')) {
+    return new Error(`NO_SPACE:${message}`);
+  }
+  if (err.code === 'EMPTY' && message !== 'EMPTY') return new Error('EMPTY');
+  if (err.code === 'NOT_DOWNLOADED' && message !== 'NOT_DOWNLOADED') {
+    return new Error('NOT_DOWNLOADED');
+  }
+  return e;
+}
+
+/**
+ * Ask the user for files and folders in one picker (iOS). Resolves the private
+ * copies, or `null` on cancel. The copy errors are the errors of `pickFolder`.
+ * Android has no merged picker, so this rejects there.
+ */
+export async function pickFilesOrFolders(): Promise<PickedItems | null> {
+  if (typeof NativeDaakShare.pickFilesOrFolders !== 'function') {
+    throw new Error('pickFilesOrFolders is not available on this platform');
+  }
+  let raw: string | null | undefined;
+  try {
+    raw = await NativeDaakShare.pickFilesOrFolders();
+  } catch (e) {
+    throw copyError(e);
+  }
+  return parsePicked(raw);
 }
 
 export type MediaRef = { token: string; name: string; size: number | null };

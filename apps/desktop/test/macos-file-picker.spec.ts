@@ -170,3 +170,36 @@ describe('the macOS file panel can choose folders', () => {
     expect(methodBody()).toMatch(/panel\.canChooseDirectories\s*=\s*YES/);
   });
 });
+
+// Task 11: one panel for files and folders. The composer gets the picked items
+// split into files and folders, the same shape as the iOS merged picker.
+describe('the macOS merged picker', () => {
+  const mergedBody = (): string => {
+    const at = code.indexOf('RCT_EXPORT_METHOD(pickFilesOrFolders');
+    expect(at).toBeGreaterThan(-1);
+    const method = code.slice(at);
+    return method.slice(0, blockEndAt(method, 0) + 1);
+  };
+
+  it('lets the panel choose files, folders, and more than one item', () => {
+    const body = methodBody();
+    expect(body).toMatch(/panel\.canChooseFiles\s*=\s*YES/);
+    expect(body).toMatch(/panel\.canChooseDirectories\s*=\s*YES/);
+    expect(mergedBody()).toMatch(/\[self pickDocuments:YES\s/);
+  });
+
+  it('exports pickFilesOrFolders as a promise method on DaakSystemShare', () => {
+    expect(code).toMatch(
+      /RCT_EXPORT_METHOD\(pickFilesOrFolders\s*:\s*\(RCTPromiseResolveBlock\)resolve\s+reject\s*:\s*\(RCTPromiseRejectBlock\)reject\)/,
+    );
+  });
+
+  it('splits the selection by the directory flag and resolves null on Cancel', () => {
+    const body = mergedBody();
+    expect(body).toMatch(/fileExistsAtPath:[\s\S]*?isDirectory:/);
+    expect(body).toContain('resolve([NSNull null])');
+    expect(body).toContain('NSJSONSerialization');
+    expect(body).toMatch(/@"files"/);
+    expect(body).toMatch(/@"folders"/);
+  });
+});

@@ -19,7 +19,7 @@ import {
   sendServiceFiles,
   subscribeServiceFiles,
 } from './service-files';
-import { desktopPickFiles } from './picker';
+import { desktopPickFiles, desktopPickFilesOrFolders } from './picker';
 import { desktopInboxActions } from './inbox-actions';
 import { appInfo, formatAppInfo, type AppInfo } from '@daak/platform/src/appinfo';
 import { deviceInfo } from '@daak/platform/src/deviceinfo';
@@ -244,8 +244,9 @@ export function DaakDashboardShell({ engine, runtime }: {
           initialShareToken={svc?.token}
           onShareSend={(d, share) => sendServiceFiles(engine, d, share)}
           onCancelShare={consumeServiceFiles}
-          onPickFiles={desktopPickFiles}
-          // One panel picks files and folders, so there is no folder menu.
+          // One panel picks files and folders (RNShare.mm pickFilesOrFolders).
+          // There is no photo picker on macOS yet, so there is no menu.
+          pickFilesOrFolders={desktopPickFilesOrFolders}
           pickLabel="Add files or folders"
           folderStats={folderStats}
           // Thumbnails of received photos and videos (RNShare.mm makeThumbnail).

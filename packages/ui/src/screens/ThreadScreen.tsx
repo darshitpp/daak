@@ -303,6 +303,7 @@ export function ThreadScreen({
   saveFolder,
   isMedia,
   onPickFolder,
+  pickFilesOrFolders,
   folderStats,
   discardPickedCopy,
   pickLabel = 'Add files',
@@ -331,6 +332,15 @@ export function ThreadScreen({
    * a menu. When it is not set (macOS), the add button opens `onPickFiles`.
    */
   onPickFolder?: () => Promise<string | null>;
+  /**
+   * One picker for files and folders (iOS and macOS). It resolves the picked
+   * files and folders, or null on Cancel. Each path is a private copy that
+   * `discardPickedCopy` deletes, or the host gives no `discardPickedCopy`.
+   * When it is set, the Add sheet has one Files or Folders row in place of the
+   * Files row and the Folder row. When it is not set (Android), the sheet keeps
+   * both rows, because one Android picker cannot return a file and a folder.
+   */
+  pickFilesOrFolders?: () => Promise<{ files: string[]; folders: string[] } | null>;
   /** The file count and the size of a folder. Null for a path that is not a folder. */
   /** The count and size of a folder. Task 10b adds `list`, the files below it, for the review tree. */
   folderStats?: (path: string) => Promise<StagedFolder | null>;
@@ -338,7 +348,7 @@ export function ThreadScreen({
   discardPickedCopy?: (path: string) => Promise<void>;
   /** The label of the add button when there is no folder menu. */
   pickLabel?: string;
-  /** The photo picker. When it is set, the add menu has an Add photos row. */
+  /** The photo picker. When it is set, the add menu has an Add Photos or Videos row. */
   media?: MediaHost;
   /** The state of a large send. When it is absent, the thread draws no batch row. */
   batch?: BatchHost;
@@ -692,6 +702,56 @@ export function ThreadScreen({
         });
       })
       .catch((e) => { if (alive.current) setPickError(mediaError(e)); });
+  };
+
+  // The merged picker of iOS and macOS. iOS copies each pick first, so Send
+  // waits for the copy, as it does for the Folder row.
+  const pickAnything = () => {
+    setMenuOpen(false);
+    if (!pickFilesOrFolders || preparing) return;
+    const mine = ++prepSeq.current;
+    const stale = () => !alive.current || mine !== prepSeq.current;
+    setPickError(null);
+    setPreparing(true);
+    void (async () => {
+      try {
+        const picked = await pickFilesOrFolders();
+        if (picked === null) return;
+        const all = [...picked.files, ...picked.folders];
+        all.forEach((p) => copies.current.add(p));
+        const stats = folderStats
+          ? await Promise.all(picked.folders.map((p) => folderStats(p).catch(() => null)))
+          : picked.folders.map(() => null);
+        if (stale()) {
+          all.forEach(discard);
+          return;
+        }
+        const found: Record<string, StagedFolder> = {};
+        const good = [...picked.files];
+        let error: string | null = null;
+        for (const [i, p] of picked.folders.entries()) {
+          const s = stats[i];
+          if (folderStats && (!s || s.files === 0)) {
+            // A copy that cannot be measured is not a usable folder (see pickFolder).
+            discard(p);
+            error = folderPickError(new Error(s ? 'EMPTY' : 'E_COPY'));
+            continue;
+          }
+          if (s) found[p] = s;
+          good.push(p);
+        }
+        if (error !== null) setPickError(error);
+        if (Object.keys(found).length > 0) setFolders((f) => ({ ...f, ...found }));
+        const fresh = good.filter((p) => !files.includes(p));
+        if (fresh.length === 0) return;
+        setFiles((f) => [...f, ...fresh.filter((p) => !f.includes(p))]);
+        say(fresh.length === 1 && found[fresh[0]] ? 'Folder staged' : `${plural(fresh.length, 'item', 'items')} ready`);
+      } catch (e) {
+        if (!stale()) setPickError(folderPickError(e));
+      } finally {
+        if (!stale()) setPreparing(false);
+      }
+    })();
   };
 
   // The phone copies the folder first (design F4). Send waits for the copy.
@@ -1339,7 +1399,7 @@ export function ThreadScreen({
         ) : null}
         {pickError !== null ? <Note tone="warn" body={pickError} testID="pick-error" accessibilityLabel={pickError} /> : null}
         <View style={ui.composerRow} testID="composer-row">
-          {onPickFiles && onPickFolder ? (
+          {(onPickFiles && onPickFolder) || (pickFilesOrFolders && media) ? (
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="Add files or folders"
@@ -1350,8 +1410,8 @@ export function ThreadScreen({
             >
               <PaperclipIcon />
             </Pressable>
-          ) : onPickFiles ? (
-            <Btn label={pickLabel} variant="quiet" disabled={sending} onPress={pick} testID="pick-files" />
+          ) : pickFilesOrFolders || onPickFiles ? (
+            <Btn label={pickLabel} variant="quiet" disabled={sending} onPress={pickFilesOrFolders ? pickAnything : pick} testID="pick-files" />
           ) : null}
           <TextInput
             value={text}
@@ -1367,12 +1427,19 @@ export function ThreadScreen({
       </View>
       </ComposerWrap>
 
-      {/* Design #cd-add-menu: two rows. The note field keeps its width. */}
-      <Sheet open={menuOpen} title="Add files or folders" onClose={() => setMenuOpen(false)}>
+      {/* Design add-sheet.html: the host capability picks the rows. iOS and macOS
+          give the merged picker: 2 rows. Android gives Files and Folder: 3 rows. */}
+      <Sheet open={menuOpen} title="Add" onClose={() => setMenuOpen(false)}>
         <View style={ui.stackSm}>
-          <Btn label="Files" variant="quiet" block onPress={pick} testID="pick-menu-files" />
-          <Btn label="Folder" variant="quiet" block onPress={pickFolder} testID="pick-menu-folder" />
-          {media ? <Btn label="Add photos" variant="quiet" block onPress={pickMedia} testID="pick-menu-photos" /> : null}
+          {media ? <MenuRow title="Add Photos or Videos" sub="From your library" onPress={pickMedia} testID="pick-menu-photos" /> : null}
+          {pickFilesOrFolders ? (
+            <MenuRow title="Files or Folders" sub="Pick anything" onPress={pickAnything} testID="pick-menu-anything" />
+          ) : (
+            <>
+              {onPickFiles ? <MenuRow title="Files" sub="Pick one or more files" onPress={pick} testID="pick-menu-files" /> : null}
+              {onPickFolder ? <MenuRow title="Folder" sub="Send a whole folder" onPress={pickFolder} testID="pick-menu-folder" /> : null}
+            </>
+          )}
         </View>
       </Sheet>
 
@@ -1470,6 +1537,25 @@ export function ThreadScreen({
 const CLIP_STROKE = 1.75;
 
 /** The paperclip of the add button on a phone. */
+/** One row of the Add sheet: a title and a line below it. */
+function MenuRow({ title, sub, onPress, testID }: { title: string; sub: string; onPress: () => void; testID: string }) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={title}
+      accessibilityHint={sub}
+      onPress={onPress}
+      testID={testID}
+      style={({ pressed }) => [ui.btn, ui.btnQuiet, ui.btnBlock, { alignItems: 'flex-start' }, pressed ? ui.pressed : null]}
+    >
+      <View style={ui.rowMain}>
+        <Text style={ui.rowTitle}>{title}</Text>
+        <Text style={ui.rowSub}>{sub}</Text>
+      </View>
+    </Pressable>
+  );
+}
+
 function PaperclipIcon({ color = colors.fg }: { color?: string }) {
   return (
     <View testID="paperclip-icon" style={{ width: 20, height: 20, alignItems: 'center', justifyContent: 'center', transform: [{ rotate: '45deg' }] }}>

@@ -15,6 +15,13 @@ export interface Spec extends TurboModule {
    */
   pickFolder(): Promise<string | null>;
   /**
+   * Ask the user for files and folders in one picker (iOS only). Resolves JSON
+   * text of `{ files: string[]; folders: string[] }`, or `null` on cancel. Each
+   * path is a private copy in `<caches>/daak-send/<uuid>/`. Rejects with the
+   * codes of `pickFolder`. Optional: Android has no merged picker.
+   */
+  pickFilesOrFolders?(): Promise<string | null>;
+  /**
    * Ask the user for photos and videos. Resolves JSON text of
    * `Array<{ token: string; name: string; size: number | null }>`. The pick
    * copies nothing. A cancel gives `[]`. Required: the facade still checks for

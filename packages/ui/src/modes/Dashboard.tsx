@@ -24,7 +24,7 @@ import { ui } from '../theme';
  * so nothing here reads it) only so the host's re-render on store changes still
  * lands. ponytail: drop the prop once nothing reads it.
  */
-export function Dashboard({ state, engine, peerDeviceId, onPickFiles, inboxActions, pair, alert, alertRouteToken, settingsRouteToken, onCheckConnection, onUnpair, downloadFolder, photos, deviceNoun, windowChrome, keyboardAvoiding, settingsHost, initialFiles, initialShareToken, onShareSend, onCancelShare, onPickFolder, folderStats, discardPickedCopy, pickLabel, media, batch, makeThumbnail }: {
+export function Dashboard({ state, engine, peerDeviceId, onPickFiles, inboxActions, pair, alert, alertRouteToken, settingsRouteToken, onCheckConnection, onUnpair, downloadFolder, photos, deviceNoun, windowChrome, keyboardAvoiding, settingsHost, initialFiles, initialShareToken, onShareSend, onCancelShare, onPickFolder, pickFilesOrFolders, folderStats, discardPickedCopy, pickLabel, media, batch, makeThumbnail }: {
   state: UiState; engine: DaakEngine; peerDeviceId?: string;
   onPickFiles?: () => Promise<string[]>;
   inboxActions?: InboxActions;
@@ -60,6 +60,8 @@ export function Dashboard({ state, engine, peerDeviceId, onPickFiles, inboxActio
   onCancelShare?: () => void;
   /** The phone folder picker. It resolves the path of a copy, or null on Cancel. */
   onPickFolder?: () => Promise<string | null>;
+  /** One picker for files and folders (iOS and macOS). See ThreadScreen. */
+  pickFilesOrFolders?: () => Promise<{ files: string[]; folders: string[] } | null>;
   /** The file count and the size of a folder. Null for a path that is not a folder. */
   folderStats?: (path: string) => Promise<StagedFolder | null>;
   /** Deletes a copy that `onPickFolder` made. */
@@ -81,6 +83,7 @@ export function Dashboard({ state, engine, peerDeviceId, onPickFiles, inboxActio
           initialPeerDeviceId={peerDeviceId}
           onPickFiles={onPickFiles}
           onPickFolder={onPickFolder}
+          pickFilesOrFolders={pickFilesOrFolders}
           folderStats={folderStats}
           discardPickedCopy={discardPickedCopy}
           pickLabel={pickLabel}

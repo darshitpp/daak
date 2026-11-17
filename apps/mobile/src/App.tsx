@@ -38,7 +38,7 @@ import {
 import { OnboardingFlow } from './OnboardingFlow';
 import { PairingFlow } from './PairingFlow';
 import { BackgroundSyncNotice } from './BackgroundSyncNotice';
-import { attachedMedia, batchHost, pickAttachedFiles, pickAttachedFolder } from './SendFlow';
+import { attachedMedia, batchHost, pickAttachedAnything, pickAttachedFiles, pickAttachedFolder } from './SendFlow';
 import { mobileInboxActions } from './inbox-actions';
 import { onDeepLink, type DeepLink } from './deeplink';
 import { peerOfPayload } from './notification-route';
@@ -434,6 +434,11 @@ export default function App() {
           // The paperclip menu: Files or Folder. A folder is copied first, and
           // the composer discards the copy after the send.
           onPickFolder={pickAttachedFolder}
+          // iOS: one Files or Folders row (a UIDocumentPickerViewController for
+          // items and folders). Android keeps the Files row and the Folder row:
+          // ACTION_OPEN_DOCUMENT cannot return a folder, and
+          // ACTION_OPEN_DOCUMENT_TREE cannot return a file.
+          pickFilesOrFolders={Platform.OS === 'ios' ? pickAttachedAnything : undefined}
           media={attachedMedia}
           batch={batchHost}
           folderStats={folderStats}

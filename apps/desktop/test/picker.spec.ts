@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { attachPicker, desktopPickFiles } from '../src/picker';
+import { attachPicker, desktopPickFiles, desktopPickFilesOrFolders } from '../src/picker';
 
 // The desktop half of the injected picker. The composer's picker is INJECTED
 // (packages/ui takes no TurboModule dependency), so the desktop shell has to
@@ -9,6 +9,21 @@ import { attachPicker, desktopPickFiles } from '../src/picker';
 // reaches the composer leaves "Add files" inert, which looks identical to a
 // button that works.
 //
+// Task 11: the dashboard composer uses the merged picker. The native panel
+// answers JSON text of { files, folders }, or null on Cancel.
+describe('the desktop merged picker', () => {
+  it('the merged picker handles cancel, empty, files only, folder only, and mixed', async () => {
+    const answer = (v: string | null) => async () => v;
+    const json = (files: string[], folders: string[]) => JSON.stringify({ files, folders });
+    await expect(desktopPickFilesOrFolders(answer(null))).resolves.toBeNull();
+    await expect(desktopPickFilesOrFolders(answer(json([], [])))).resolves.toEqual({ files: [], folders: [] });
+    await expect(desktopPickFilesOrFolders(answer(json(['/Users/d/a.pdf'], [])))).resolves.toEqual({ files: ['/Users/d/a.pdf'], folders: [] });
+    await expect(desktopPickFilesOrFolders(answer(json([], ['/Users/d/album'])))).resolves.toEqual({ files: [], folders: ['/Users/d/album'] });
+    await expect(desktopPickFilesOrFolders(answer(json(['/Users/d/a.pdf'], ['/Users/d/album']))))
+      .resolves.toEqual({ files: ['/Users/d/a.pdf'], folders: ['/Users/d/album'] });
+  });
+});
+
 describe('the desktop picker reaches the composer as a path list', () => {
   it('resolves the absolute paths the native panel returned', async () => {
     const seen: boolean[] = [];
@@ -86,7 +101,16 @@ const componentSource = (name: string): string => {
 const dashboard = componentSource('DaakDashboardShell');
 
 describe('the desktop shell hands the picker to the composer', () => {
-  it('passes onPickFiles down from the dashboard shell to DaakUiApp', () => {
+  // Task 11: the dashboard composer takes the merged picker. The popover keeps
+  // onPickFiles, so attachPicker below still feeds a live caller.
+  it('passes the merged picker down from the dashboard shell to DaakUiApp', () => {
+    expect(dashboard).toMatch(/pickFilesOrFolders=\{\s*desktopPickFilesOrFolders\s*\}/);
+    expect(dashboard.match(/pickFilesOrFolders=/g)?.length ?? 0).toBe(1);
+    expect(dashboard).not.toMatch(/onPickFiles=/);
+    expect(componentSource('DaakPopoverShell')).toMatch(/onPickFiles=\{\s*desktopPickFiles\s*\}/);
+  });
+
+  it('passes onPickFiles down from the popover shell to DaakUiApp', () => {
     // The dashboard root is the one that renders the composer; the popover root
     // has none, so threading it there would be a prop nothing reads.
     // BY NAME, not just "some identifier": the dashboard's prop has to BE the
@@ -94,9 +118,10 @@ describe('the desktop shell hands the picker to the composer', () => {
     // exactly the shape that hid here, and an inline `onPickFiles={() => {}}` is
     // the dead callback apps/mobile/src/__tests__/sendAndTransfersRoute.test.tsx
     // exists to hunt.
-    expect(dashboard).toMatch(/onPickFiles=\{\s*desktopPickFiles\s*\}/);
+    const popover = componentSource('DaakPopoverShell');
+    expect(popover).toMatch(/onPickFiles=\{\s*desktopPickFiles\s*\}/);
     // exactly once, so nothing else inside the slice can stand in for it.
-    expect(dashboard.match(/onPickFiles=/g)?.length ?? 0).toBe(1);
+    expect(popover.match(/onPickFiles=/g)?.length ?? 0).toBe(1);
   });
 
   // Frame F3 on macOS: one button "Add files or folders" and no menu. The

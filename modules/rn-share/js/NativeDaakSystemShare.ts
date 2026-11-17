@@ -17,6 +17,12 @@ export interface Spec extends TurboModule {
    */
   pickDocuments(multiple: boolean): Promise<string[]>;
   /**
+   * The same panel as `pickDocuments`, with more than one item. Resolves JSON
+   * text of `{ files: string[]; folders: string[] }`, or `null` on Cancel. The
+   * paths are the picked items in place: macOS makes no copy. Never rejects.
+   */
+  pickFilesOrFolders(): Promise<string | null>;
+  /**
    * Puts `text` on the system clipboard. Resolves `false` when the OS refused.
    */
   copyText(text: string): Promise<boolean>;

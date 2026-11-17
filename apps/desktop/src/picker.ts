@@ -6,6 +6,8 @@
 // It is the DESKTOP module (DaakSystemShare), not the mobile one: adding a
 // `DaakShare` for macOS is what modules/rn-share/js/index.ts argues against in
 // prose, and RNShare.mm already registers DaakSystemShare on macOS.
+import { parsePicked, type PickedItems } from '@daak/platform/src/picked';
+
 export type FilePicker = (multiple: boolean) => Promise<string[]>;
 
 // Lazy, not top-level: NativeDaakSystemShare.ts evaluates getEnforcing at module
@@ -45,4 +47,19 @@ export function attachPicker(pick: FilePicker): void {
 export async function desktopPickFiles(multiple = true): Promise<string[]> {
   if (!attached) throw new Error('desktopPickFiles: attachPicker must run first');
   return attached(multiple);
+}
+
+// The merged Files or Folders picker of the dashboard composer. The native
+// call is a parameter for the reason above: vitest cannot require the spec
+// module. The default reads it lazily, as nativeDesktopPickFiles does.
+// Resolves null on Cancel.
+const nativePickFilesOrFolders = (): Promise<string | null> => {
+  const mod = require('@daak/rn-share/js/NativeDaakSystemShare') as typeof import('@daak/rn-share/js/NativeDaakSystemShare');
+  return mod.default.pickFilesOrFolders();
+};
+
+export async function desktopPickFilesOrFolders(
+  native: () => Promise<string | null> = nativePickFilesOrFolders,
+): Promise<PickedItems | null> {
+  return parsePicked(await native());
 }

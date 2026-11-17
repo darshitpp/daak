@@ -66,6 +66,7 @@ export function AppShell({
   saveFolder,
   isMedia,
   onPickFolder,
+  pickFilesOrFolders,
   folderStats,
   discardPickedCopy,
   pickLabel,
@@ -130,6 +131,8 @@ export function AppShell({
   isMedia?: (name: string) => boolean;
   /** The phone folder picker. It resolves the path of a copy, or null on Cancel. */
   onPickFolder?: () => Promise<string | null>;
+  /** One picker for files and folders (iOS and macOS). See ThreadScreen. */
+  pickFilesOrFolders?: () => Promise<{ files: string[]; folders: string[] } | null>;
   /** The file count and the size of a folder. Null for a path that is not a folder. */
   folderStats?: (path: string) => Promise<StagedFolder | null>;
   /** Deletes a copy that `onPickFolder` made. */
@@ -287,6 +290,7 @@ export function AppShell({
         saveFolder={saveFolder ?? folderName}
         isMedia={isMedia}
         onPickFolder={onPickFolder}
+        pickFilesOrFolders={pickFilesOrFolders}
         folderStats={folderStats}
         discardPickedCopy={discardPickedCopy}
         pickLabel={pickLabel}

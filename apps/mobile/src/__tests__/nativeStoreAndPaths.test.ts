@@ -1139,6 +1139,44 @@ describe('iOS folder pick, copy, and stats', () => {
     expect(sweep).toContain('creationDate');
     expect(sweep).toMatch(/removeItem\(at: slot\)/);
   });
+
+  // Task 11: one picker for files and folders. A folder goes through the same
+  // copy as pickFolder. A file is copied into its own slot, so discardPickedCopy
+  // deletes it alone.
+  it('declares pickFilesOrFolders in Swift and in the .mm table', () => {
+    expect(share).toMatch(/@objc func pickFilesOrFolders\(_ resolve: @escaping RCTPromiseResolveBlock/);
+    expect(shareMm).toMatch(/RCT_EXTERN_METHOD\(pickFilesOrFolders:\(RCTPromiseResolveBlock\)resolve/);
+  });
+
+  it('opens one picker for items and folders with multiple selection', () => {
+    const pick = body(share, '@objc func pickFilesOrFolders');
+    expect(pick).toContain('UIDocumentPickerViewController(forOpeningContentTypes: [.item, .folder])');
+    expect(pick).toContain('picker.allowsMultipleSelection = true');
+    expect(pick).toMatch(/picker\.delegate = delegate/);
+    expect(pick).toContain('OBJC_ASSOCIATION_RETAIN');
+  });
+
+  it('copies a picked folder with the pickFolder copy, off the main thread', () => {
+    const pick = body(share, 'func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {\n    if urls.isEmpty');
+    expect(pick).toMatch(/DispatchQueue\.global\([^)]*\)\.async/);
+    expect(pick).toContain('FolderPickerDelegate.copyPickedFolder(');
+    expect(pick).toContain('Self.copyPickedFile(');
+    // A failure deletes every copy of this pick.
+    expect(pick).toMatch(/catch \{\s*made\.forEach \{ try\? fm\.removeItem\(at: \$0\) \}/);
+    expect(pick).toContain('FolderPickerDelegate.rejectCopy(');
+  });
+
+  it('opens the scope of a picked file in a defer, skips a symlink, and copies into its own slot', () => {
+    const copy = body(share, 'static func copyPickedFile');
+    expect(copy).toContain('startAccessingSecurityScopedResource()');
+    expect(copy).toMatch(/defer \{[^}]*stopAccessingSecurityScopedResource\(\)/);
+    expect(copy).toMatch(/isSymbolicLink == true/);
+    expect(copy).toContain('isRegularFile');
+    expect(copy).toContain('DaakShare.newSendSlot()');
+    expect(copy).toContain('volumeAvailableCapacityForImportantUsage');
+    expect(copy).toMatch(/catch \{\s*try\? fm\.removeItem\(at: slot\)\s*throw error/);
+  });
+
 });
 
 // Folder send on Android (Task 8). SAF gives a content:// tree, not a path, and
@@ -1190,7 +1228,14 @@ describe('Android folder pick, copy, and stats', () => {
   ])('%s: the Kotlin module overrides every Spec method', (_name, spec, kt) => {
     const methods = [...spec.matchAll(/^ {2}([a-zA-Z]\w*)\??\([^)]*\)\s*:/gm)].map((m) => m[1]);
     expect(methods.length).toBeGreaterThan(3);
-    for (const m of methods) expect(kt).toMatch(new RegExp(`override fun ${m}\\(`));
+    // Task 11: the merged picker is iOS only (user ruling, option B). It must
+    // stay optional in the Spec, so the Java Spec does not make it abstract.
+    const iosOnly = ['pickFilesOrFolders'];
+    for (const m of iosOnly.filter((x) => methods.includes(x))) {
+      expect(spec).toMatch(new RegExp(`^ {2}${m}\\?\\(`, 'm'));
+      expect(kt).not.toMatch(new RegExp(`fun ${m}\\(`));
+    }
+    for (const m of methods.filter((x) => !iosOnly.includes(x))) expect(kt).toMatch(new RegExp(`override fun ${m}\\(`));
   });
 
   it('opens ACTION_OPEN_DOCUMENT_TREE with its own request code', () => {

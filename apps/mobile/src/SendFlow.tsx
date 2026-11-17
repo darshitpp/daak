@@ -14,6 +14,7 @@ import {
   freeBytes,
   materializeMedia,
   pickFiles,
+  pickFilesOrFolders,
   pickFolder,
   pickMedia,
 } from '@daak/platform';
@@ -25,6 +26,12 @@ export const pickAttachedFiles = (): Promise<string[]> => pickFiles(true);
 
 /** The folder picker of the composer menu. It copies the folder and resolves the path of the copy. */
 export const pickAttachedFolder = (): Promise<string | null> => pickFolder();
+
+/**
+ * The merged Files or Folders picker of the iOS composer menu. It copies each
+ * pick. Android has no merged picker, so App.tsx gives this to iOS only.
+ */
+export const pickAttachedAnything = () => pickFilesOrFolders();
 
 /**
  * The photo picker of the composer menu. `fits` compares the picked sizes with
