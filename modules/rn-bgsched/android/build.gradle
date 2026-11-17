@@ -10,13 +10,7 @@ apply plugin: 'org.jetbrains.kotlin.android'
 // compile. Task 4 shipped this omission as a Critical and Task 8 re-shipped it.
 apply plugin: 'com.facebook.react'
 
-repositories {
-  google()
-  mavenCentral()
-  // The offline unit test build reads JUnit from the local Maven cache. The
-  // filter keeps every other dependency on google() and mavenCentral().
-  mavenLocal { content { includeGroup 'junit'; includeGroup 'org.hamcrest' } }
-}
+repositories { google(); mavenCentral() }
 
 android {
   namespace 'dev.darshit.daak.bgsched'

@@ -9,13 +9,7 @@ apply plugin: 'org.jetbrains.kotlin.android'
 // Without this, NativeDaakShareSpec is never generated and this module cannot compile.
 apply plugin: 'com.facebook.react'
 
-repositories {
-  google()
-  mavenCentral()
-  // The offline unit test build reads JUnit from the local Maven cache. The
-  // filter keeps every other dependency on google() and mavenCentral().
-  mavenLocal { content { includeGroup 'junit'; includeGroup 'org.hamcrest' } }
-}
+repositories { google(); mavenCentral() }
 
 android {
   namespace 'dev.darshit.daak.share'
