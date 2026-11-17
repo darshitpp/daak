@@ -45,7 +45,7 @@ describe('macOS attachment rules in RNNotify.mm', () => {
 
   it('reads thumbnailPath as an optional string', () => {
     expect(mm).toContain('id thumbnailPath = payload[@"thumbnailPath"];');
-    expect(mm).toContain('if ([thumbnailPath isKindOfClass:[NSString class]]) {');
+    expect(mm).toContain('if ([thumbnailPath isKindOfClass:[NSString class]] && !DaakNotifyScreenLocked()) {');
   });
 
   it('rejects a symlink, a non-regular file, and a file over 512 KiB', () => {
@@ -80,5 +80,26 @@ describe('macOS startup sweep of notification copies', () => {
 
   it('runs once at module start, off the main thread', () => {
     expect(mm).toMatch(/- \(instancetype\)init \{[\s\S]*?dispatch_async\(dispatch_get_global_queue\(QOS_CLASS_UTILITY, 0\), \^\{\s*DaakNotifySweepCopies\(\);/);
+  });
+});
+
+// Fix round 1: a locked macOS screen gets no attachment. The banner still
+// posts with its title and body. DaakNotifyLock.h holds the pure decision.
+describe('macOS attaches no thumbnail while the screen is locked', () => {
+  const mm = strip(readFileSync(join(__dirname, '..', 'macos', 'RNNotify.mm'), 'utf8'));
+  const lock = strip(readFileSync(join(__dirname, '..', 'macos', 'DaakNotifyLock.h'), 'utf8'));
+
+  it('counts a nil session, a true key and an unknown value as locked', () => {
+    expect(lock).toContain('static inline BOOL DaakNotifySessionLocked(NSDictionary *session)');
+    expect(lock).toContain('if (session == nil) return YES;');
+    expect(lock).toContain('@"CGSSessionScreenIsLocked"');
+    expect(lock).toContain('if (value == nil) return NO;');
+    expect(lock).toContain('if (![value isKindOfClass:[NSNumber class]]) return YES;');
+  });
+
+  it('reads the session dictionary and checks it before the attachment', () => {
+    expect(mm).toContain('#import "DaakNotifyLock.h"');
+    expect(mm).toContain('CGSessionCopyCurrentDictionary()');
+    expect(mm).toMatch(/if \(\[thumbnailPath isKindOfClass:\[NSString class\]\] && !DaakNotifyScreenLocked\(\)\) \{/);
   });
 });

@@ -1,6 +1,9 @@
 #import "RNNotify.h"
 
+#import <CoreGraphics/CoreGraphics.h>
 #import <UserNotifications/UserNotifications.h>
+
+#import "DaakNotifyLock.h"
 #include <stdlib.h>
 #include <sys/stat.h>
 
@@ -78,6 +81,14 @@ static void DaakNotifySweepCopies(void) {
     [file getResourceValue:&mtime forKey:NSURLContentModificationDateKey error:nil];
     if (mtime != nil && [mtime compare:limit] == NSOrderedAscending) [fm removeItemAtURL:file error:nil];
   }
+}
+
+// True when the session screen is locked, or when the state is unknown
+// (DaakNotifyLock.h holds the rules).
+static BOOL DaakNotifyScreenLocked(void) {
+  CFDictionaryRef raw = CGSessionCopyCurrentDictionary();
+  NSDictionary *session = CFBridgingRelease(raw);
+  return DaakNotifySessionLocked(session);
 }
 
 // What the centre delegate needs from whoever is listening. A protocol rather
@@ -405,9 +416,10 @@ RCT_EXPORT_METHOD(notify : (NSString *)payloadJson resolve : (RCTPromiseResolveB
     }
     content.userInfo = @{ @"payloadId" : (NSString *)payloadId };
     // Optional. An absent key or a path that fails a check posts the banner
-    // with no thumbnail, as before.
+    // with no thumbnail, as before. A locked screen gets no attachment (Fix
+    // round 1 of Task 3): the banner posts with its title and body only.
     id thumbnailPath = payload[@"thumbnailPath"];
-    if ([thumbnailPath isKindOfClass:[NSString class]]) {
+    if ([thumbnailPath isKindOfClass:[NSString class]] && !DaakNotifyScreenLocked()) {
       UNNotificationAttachment *thumb = DaakNotifyThumbAttachment((NSString *)thumbnailPath);
       if (thumb != nil) content.attachments = @[ thumb ];
     }

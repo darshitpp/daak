@@ -156,6 +156,17 @@ describe('thumbForNotification', () => {
     expect(discard).not.toHaveBeenCalled();
   });
 
+  it('deletes the file when the second read rejects', async () => {
+    const discard = vi.fn(async () => undefined);
+    const out = await thumbForNotification([item()], vi.fn(async () => '/c/thumbs/x.jpg'), {
+      peerPaired: true,
+      stillThere: async () => { throw new Error('db'); },
+      discard,
+    });
+    expect(out).toBeNull();
+    expect(discard).toHaveBeenCalledWith('/c/thumbs/x.jpg');
+  });
+
   it('a path with .. or a null byte gives null', async () => {
     const m = vi.fn(async () => '/c/thumbs/x.jpg');
     for (const destPath of ['/d/../etc/a.jpg', '/d/a\0.jpg', 'd/a.jpg', 'content://media/1.jpg', '']) {

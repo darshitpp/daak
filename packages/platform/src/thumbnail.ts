@@ -116,7 +116,8 @@ export async function thumbForNotification(
       tries += 1;
       const thumb = await make(item.destPath).catch(() => null);
       if (!thumb) continue;
-      if (opts.stillThere && !(await opts.stillThere())) {
+      // A second read that rejects counts as "gone": the file is deleted.
+      if (opts.stillThere && !(await opts.stillThere().catch(() => false))) {
         await opts.discard?.(thumb);
         return null;
       }
