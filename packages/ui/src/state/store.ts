@@ -240,11 +240,15 @@ interface LiveDevices {
 
 const LiveCtx = createContext<LiveDevices | null>(null);
 
-// A rejected read is tried again after this delay, up to READ_TRIES reads in a
-// row. The app root mounts the store before the engine start ends, and
-// `devices()` rejects until the engine runs.
-const READ_RETRY_MS = 1000;
-const READ_TRIES = 10;
+// A rejected read is tried again. The app root mounts the store before the
+// engine start ends, and `devices()` rejects until the engine runs. On a first
+// launch the start waits for onboarding, which can take minutes. So the
+// first READ_FAST_TRIES reads come READ_RETRY_FAST_MS apart. After that, a read
+// comes each READ_RETRY_SLOW_MS while the reads reject, with no limit. The
+// delays are fixed. A rejected read costs almost nothing.
+const READ_RETRY_FAST_MS = 1000;
+const READ_RETRY_SLOW_MS = 5000;
+const READ_FAST_TRIES = 10;
 
 // These events can change `paired`, which no device event carries.
 const REFETCH_ON: ReadonlySet<DaakEvent['type']> = new Set<DaakEvent['type']>(['pairing.done']);
@@ -317,7 +321,7 @@ export function UiStateProvider({ engine, children }: { engine: DaakEngine; chil
           reading = false;
           setError(e instanceof Error ? e.message : 'the engine did not answer with a device list');
           failures += 1;
-          if (failures < READ_TRIES) retry = setTimeout(read, READ_RETRY_MS);
+          retry = setTimeout(read, failures < READ_FAST_TRIES ? READ_RETRY_FAST_MS : READ_RETRY_SLOW_MS);
           settleFirst();
         },
       );

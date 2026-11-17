@@ -411,30 +411,81 @@ describe('live device status (UiStateProvider)', () => {
     }
   });
 
-  it('the retry stops after the last try and keeps the error', async () => {
+  const tick = async (seconds: number) => {
+    for (let i = 0; i < seconds; i += 1) await act(async () => { jest.advanceTimersByTime(1000); });
+  };
+
+  // Renamed from 'the retry stops after the last try and keeps the error'.
+  // The retry no longer stops. It slows down, because the first launch can
+  // start the engine minutes after the store mounts.
+  it('after 10 tries the retry slows to every 5 s and keeps the error', async () => {
     jest.useFakeTimers();
     try {
       const engine = fakeEngine([peerA]);
       const devices = jest.spyOn(engine, 'devices').mockRejectedValue(new Error('engine not started'));
       const view = render(<EngineProvider engine={engine}><Load /></EngineProvider>);
-      for (let i = 0; i < 20; i += 1) await act(async () => { jest.advanceTimersByTime(1000); });
+      await flush();
+      // Reads 2 to 10 come 1 s apart.
+      await tick(9);
       expect(devices).toHaveBeenCalledTimes(10);
+      // Read 11 comes 5 s after read 10, not 1 s.
+      await tick(4);
+      expect(devices).toHaveBeenCalledTimes(10);
+      await tick(1);
+      expect(devices).toHaveBeenCalledTimes(11);
+      await tick(5);
+      expect(devices).toHaveBeenCalledTimes(12);
       expect(screen.getByTestId('load').props.children).toBe('waiting:engine not started');
-      // An event-driven read still works after the last try.
+      // An event-driven read still works in the slow phase.
       devices.mockResolvedValue([peerA]);
       emit(engine, { type: 'pairing.done', deviceId: A });
       await flush();
       expect(screen.getByTestId('load').props.children).toBe('loaded:');
       view.unmount();
-      // Unmount clears a pending retry: no read runs after it.
-      const other = fakeEngine([peerA]);
-      const otherReads = jest.spyOn(other, 'devices').mockRejectedValue(new Error('engine not started'));
-      const second = render(<EngineProvider engine={other}><Load /></EngineProvider>);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('a read that resolves after 12 rejections loads the devices with no event', async () => {
+    jest.useFakeTimers();
+    try {
+      const engine = fakeEngine([peerA]);
+      const devices = jest.spyOn(engine, 'devices');
+      for (let i = 0; i < 12; i += 1) devices.mockRejectedValueOnce(new Error('engine not started'));
+      render(<EngineProvider engine={engine}><Probe id={A} /><Load /></EngineProvider>);
       await flush();
-      expect(otherReads).toHaveBeenCalledTimes(1);
+      // 9 reads at 1 s, then reads 11, 12, and 13 at 5 s: read 13 is at 24 s.
+      await tick(30);
+      expect(devices).toHaveBeenCalledTimes(13);
+      expect(screen.getByTestId('load').props.children).toBe('loaded:');
+      expect(screen.getByTestId(`status-${A}`).props.children).toBe('online');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('unmount stops the retry in the 1 s phase and in the 5 s phase', async () => {
+    jest.useFakeTimers();
+    try {
+      const fast = fakeEngine([peerA]);
+      const fastReads = jest.spyOn(fast, 'devices').mockRejectedValue(new Error('engine not started'));
+      const first = render(<EngineProvider engine={fast}><Load /></EngineProvider>);
+      await flush();
+      expect(fastReads).toHaveBeenCalledTimes(1);
+      first.unmount();
+      await tick(30);
+      expect(fastReads).toHaveBeenCalledTimes(1);
+
+      const slow = fakeEngine([peerA]);
+      const slowReads = jest.spyOn(slow, 'devices').mockRejectedValue(new Error('engine not started'));
+      const second = render(<EngineProvider engine={slow}><Load /></EngineProvider>);
+      await flush();
+      await tick(9);
+      expect(slowReads).toHaveBeenCalledTimes(10);
       second.unmount();
-      await act(async () => { jest.advanceTimersByTime(5000); });
-      expect(otherReads).toHaveBeenCalledTimes(1);
+      await tick(30);
+      expect(slowReads).toHaveBeenCalledTimes(10);
     } finally {
       jest.useRealTimers();
     }
