@@ -266,10 +266,10 @@ class DaakNotifyModule(private val ctx: ReactApplicationContext) : NativeDaakNot
         // A silent post makes no sound. Do NOT set the only-alert-once flag here:
         // it would mute the sound of the last update of the same notification.
         .setSilent(silent)
-        // NO action buttons. Open did nothing whenever the app was not already
-        // in front, and Share built a URI for a path the download-folder move
-        // had deleted. A button is a promise, so both are withheld until they
-        // keep it. The BODY tap keeps the one useful verb: land on the Inbox.
+        // NO Share button: it built a URI for a path the download-folder move
+        // had deleted. The old Open did nothing whenever the app was not
+        // already in front. The Task 7 Open button below opens the file
+        // itself, with no app launch, and only for one file in the receive dir. The BODY tap keeps the one useful verb: land on the Inbox.
         // The tap launches ShareTrampolineActivity directly. A receiver that a
         // notification tap triggers cannot start an activity when the app
         // targets Android 12 or higher (notification trampoline restriction).
@@ -282,10 +282,26 @@ class DaakNotifyModule(private val ctx: ReactApplicationContext) : NativeDaakNot
         // body tap did nothing at all. A request code per id keeps two posts
         // from sharing one PendingIntent.
         .setContentIntent(openPending(id, payloadJson))
+        // A secure lock screen shows the public version only. It has no file
+        // name, no device name, and no thumbnail.
+        .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+        .setPublicVersion(
+            NotificationCompat.Builder(ctx, channel)
+                .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                .setContentTitle("Daak")
+                .setContentText(if (channel == CH_FAILED_V2) "A send failed" else "New items received")
+                .build())
         .apply {
           // A preview thumbnail for the first image the entry saved, when there
           // is one. Best-effort: a banner must never fail the receive.
           thumbnailOf(payloadJson)?.let { setLargeIcon(it) }
+          // Task 7: an Open button for a receive of ONE saved file. The engine
+          // lists only `done` items in savedPaths (engine.rs, saved_paths), so
+          // the state is `done`. DaakOpenActivity checks the state and the
+          // path again before it grants a read.
+          if (channel == CH_RECEIVED_V2) singleSavedFile(payloadJson)?.let {
+            addAction(0, "Open", openFilePending(id, it))
+          }
         }
         .build()
     try {
@@ -346,6 +362,33 @@ class DaakNotifyModule(private val ctx: ReactApplicationContext) : NativeDaakNot
       addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
     return PendingIntent.getActivity(ctx, (id + ":" + ACTION_OPEN).hashCode(), intent, IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+  }
+
+  /** The one saved file path of a received entry, or null. A content:// URI is not a file. */
+  private fun singleSavedFile(payloadJson: String): String? =
+      try {
+        val arr = JSONObject(payloadJson).optJSONArray("savedPaths")
+        val path = if (arr?.length() == 1) arr.optString(0, "") else ""
+        if (path.isEmpty() || path.contains("://")) null else path
+      } catch (t: Throwable) {
+        null
+      }
+
+  /**
+   * An explicit, immutable intent to DaakOpenActivity in modules/rn-bgsched.
+   * The class name is a string: this library cannot see that module at
+   * compile time. Both modules merge into the same app. The package is set,
+   * so no other app can receive the intent.
+   */
+  private fun openFilePending(id: String, path: String): PendingIntent {
+    val intent = Intent().apply {
+      setClassName(ctx.packageName, "dev.darshit.daak.bgsched.DaakOpenActivity")
+      action = "dev.darshit.daak.bgsched.OPEN"
+      putExtra("dev.darshit.daak.bgsched.path", path)
+      putExtra("dev.darshit.daak.bgsched.state", "done")
+      addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    return PendingIntent.getActivity(ctx, (id + ":open-file").hashCode(), intent, IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
   }
 
   private fun actionPending(id: String, action: String, payload: String): PendingIntent {

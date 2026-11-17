@@ -21,9 +21,10 @@ import {
   startTransferForeground,
   stopTransferForeground,
   sweepPickedCopies,
+  updateTransferForeground,
   syncShortcutTargets,
 } from '@daak/platform';
-import type { DaakEngine, InboxEntry } from '@daak/core';
+import type { DaakEngine, InboxEntry, TransferSummary } from '@daak/core';
 import type { BatchDriver, InboundShareItem } from '@daak/platform';
 // A deep import: actions.ts imports nothing, so it is safe on mobile. The
 // package barrel is the TurboModule and is not needed here.
@@ -32,6 +33,7 @@ import type { ReceivedPlaces } from '@daak/rn-notify/js/actions';
 // A deep import: notifyTitle.ts imports only a type. A test that mocks the
 // @daak/platform barrel still runs the real title tracker.
 import { createTransferTitle } from '@daak/platform/src/notifyTitle';
+import { createTransferProgress } from '@daak/platform/src/notifyProgress';
 import { isLibraryPath } from '@daak/ui';
 import { onReceived } from './shareNotifier';
 import { libraryOf, photosHost } from './photosHost';
@@ -226,6 +228,24 @@ async function notifyAfterRelocate(engine: DaakEngine, entry: InboxEntry): Promi
   });
 }
 
+/**
+ * The device name and the file name of one running transfer, for the
+ * notification. A transfer of more than one item shows the item count. A
+ * transfer with no row (a direct send) gives empty names.
+ */
+async function transferNames(
+  engine: DaakEngine,
+  transferId: string,
+  row: TransferSummary | undefined,
+): Promise<{ deviceName: string; fileName: string }> {
+  if (!row) return { deviceName: '', fileName: '' };
+  const deviceName = (await senderName(engine, row.peerDeviceId)) ?? '';
+  if (row.itemCount !== 1) return { deviceName, fileName: `${row.itemCount} items` };
+  const page = await engine.listThread(row.peerDeviceId, { limit: 200 });
+  const item = page.items.find((i) => i.transferId === transferId);
+  return { deviceName, fileName: item?.type === 'text' ? 'Text' : (item?.name ?? '') };
+}
+
 /** The name of the sender, for the line of a batched share. Never throws. */
 async function senderName(engine: DaakEngine, peerDeviceId: string): Promise<string | undefined> {
   try {
@@ -330,10 +350,27 @@ export async function startEngine(): Promise<void> {
   // notification. `null` is the stop. The progress event has no direction, so
   // the engine row gives it. Both the sender and the receiver set their row
   // to `active` before the first progress event.
+  // ONE row lookup for each running transfer. The title and the progress
+  // line both read it. A terminal event forgets it.
+  const activeRows = new Map<string, Promise<TransferSummary | undefined>>();
+  const activeRow = (id: string) => {
+    let row = activeRows.get(id);
+    if (!row) {
+      row = engine.listTransfers({ state: 'active' }).then((all) => all.find((t) => t.transferId === id));
+      activeRows.set(id, row);
+    }
+    return row;
+  };
   const transferTitle = createTransferTitle({
-    direction: async (id) =>
-      (await engine.listTransfers({ state: 'active' })).find((t) => t.transferId === id)?.direction ?? 'out',
+    direction: async (id) => (await activeRow(id))?.direction ?? 'out',
     onTitle: (title) => void (title === null ? stopTransferForeground() : startTransferForeground(title)),
+  });
+  // The progress line of the same notification: the device name, the file
+  // name, and the bytes. The native side passes one update each second,
+  // computes the speed, and cleans the names.
+  const transferProgress = createTransferProgress({
+    describe: async (id) => transferNames(engine, id, await activeRow(id)),
+    onProgress: updateTransferForeground,
   });
   driver ??= createBatchDriver({
     engine,
@@ -387,6 +424,8 @@ export async function startEngine(): Promise<void> {
     // It lives here, on the ONE subscription, for the reason every other branch
     // is here. Android only; iOS resolves both as no-ops natively.
     transferTitle(e);
+    transferProgress(e);
+    if (e.type === 'transfer.done' || e.type === 'transfer.failed') activeRows.delete(e.transferId);
     // Task 12: the failed-send banner, on the ONE subscription.
     if (e.type === 'transfer.failed') void notifyFailedOnce(engine, e.transferId);
   });

@@ -230,7 +230,8 @@ describe('the failed-send category has its own channel and its own buttons', () 
     expect(post).toMatch(/channelFor\(category\)/);
     expect(kotlin).toMatch(/private fun channelFor\(category: String\)[^\n]*\n?[^\n]*CH_FAILED_V2[^\n]*CH_RECEIVED_V2/);
     expect(post).not.toMatch(/category\.ifEmpty/);
-    expect(post).not.toMatch(/addAction/);
+    // Task 7: the one button is Open, for a receive of one saved file.
+    expect(post.match(/addAction\(/g) ?? []).toHaveLength(1);
   });
 
   it('iOS builds one category for each JSON entry and keeps Share off daak.failed', () => {
@@ -441,11 +442,21 @@ describe('the Android banner carries no action buttons', () => {
     module.indexOf('override fun cancel('),
   );
 
-  // The two buttons were REMOVED. Open did nothing whenever the app was not in
-  // front, and Share built a URI for a path the download-folder move had
-  // deleted. A button is a promise; withhold it until it keeps the promise.
-  it('adds no action button', () => {
-    expect(post).not.toContain('addAction(');
+  // Share stays REMOVED: it built a URI for a path the download-folder move
+  // had deleted. Task 7 adds ONE button, Open, for a receive of one saved
+  // file. It starts the non-exported DaakOpenActivity, which checks the item
+  // state and the path before it grants a read.
+  it('adds only the Open button, for the received channel', () => {
+    const buttons = post.match(/addAction\([^\n]*/g) ?? [];
+    expect(buttons).toEqual(['addAction(0, "Open", openFilePending(id, it))']);
+    expect(post).toMatch(/if \(channel == CH_RECEIVED_V2\) singleSavedFile\(payloadJson\)/);
+    expect(module).toMatch(/setClassName\(ctx\.packageName, "dev\.darshit\.daak\.bgsched\.DaakOpenActivity"\)/);
+  });
+
+  // A secure lock screen shows no file name and no device name.
+  it('sets a private visibility with a generic public version', () => {
+    expect(post).toContain('setVisibility(NotificationCompat.VISIBILITY_PRIVATE)');
+    expect(post).toContain('setPublicVersion(');
   });
 
   // The BODY tap keeps the one useful verb -- land on the Inbox -- by launching

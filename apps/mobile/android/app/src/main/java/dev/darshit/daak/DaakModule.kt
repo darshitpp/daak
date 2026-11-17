@@ -121,6 +121,9 @@ class DaakModule(reactContext: ReactApplicationContext) :
                 // Register the ONE wake slot the native background triggers
                 // reach. A worker or a service with no live module no-ops.
                 DaakWake.wake = { synchronized(lock) { engine }?.backgroundWake() }
+                // The Cancel action of the transfer notification. It runs
+                // with no JavaScript (DaakCancelReceiver).
+                DaakWake.cancel = { id -> synchronized(lock) { engine }?.cancel(id) }
                 Log.i(NAME, "engine start returned; port=${e.localPort()}")
                 promise.resolve(null)
             } catch (t: Throwable) {
@@ -330,6 +333,7 @@ class DaakModule(reactContext: ReactApplicationContext) :
     override fun shutdown(promise: Promise) = resolve(promise) {
         val e = synchronized(lock) { engine.also { engine = null } }
         DaakWake.wake = null
+        DaakWake.cancel = null
         e?.shutdown()
         releaseMulticastLock()
         null

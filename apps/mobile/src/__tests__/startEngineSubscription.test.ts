@@ -35,6 +35,7 @@ jest.mock('@daak/platform', () => {
     downloadFolderName: jest.fn(async () => 'Downloads'),
     startTransferForeground: jest.fn(async () => {}),
     stopTransferForeground: jest.fn(async () => {}),
+    updateTransferForeground: jest.fn(),
     routeInboxEntry: jest.fn(async () => {}),
     // R42p: the move runs on the same inbox.received branch. Undefined here
     // would throw before the router under test ever ran.

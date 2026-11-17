@@ -261,6 +261,22 @@ describe('the Android foreground service', () => {
     expect(block).toMatch(/android:foregroundServiceType="dataSync"/);
   });
 
+  // Task 7: the Cancel receiver and the Open activity are private. Only the
+  // explicit, immutable PendingIntents of this app reach them.
+  it('keeps the Cancel receiver and the Open activity private', () => {
+    for (const name of ['.DaakCancelReceiver', '.DaakOpenActivity']) {
+      const start = libManifest.indexOf(`android:name="${name}"`);
+      expect(start).toBeGreaterThan(-1);
+      const block = libManifest.slice(start, libManifest.indexOf('/>', start));
+      expect(block).toMatch(/android:exported="false"/);
+    }
+    expect(libManifest).not.toMatch(/android:exported="true"/);
+    expect(service).toMatch(/PendingIntent\.FLAG_IMMUTABLE/);
+    expect(service).toMatch(/setPackage\(context\.packageName\)/);
+    expect(service).toMatch(/setVisibility\(NotificationCompat\.VISIBILITY_PRIVATE\)/);
+    expect(service).toMatch(/setPublicVersion\(/);
+  });
+
   // API 34+ THROWS ForegroundServiceStartException if a dataSync service starts
   // without this permission. minSdk is 26 and the permission is a normal one,
   // so it is declared unconditionally in the library manifest.

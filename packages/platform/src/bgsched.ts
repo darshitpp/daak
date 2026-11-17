@@ -42,6 +42,21 @@ export function startTransferForeground(label: string): Promise<void> {
   return NativeDaakBgSched.startForegroundSync(label);
 }
 
+/**
+ * Android: the progress line of the transfer notification. The native side
+ * passes at most one update each second and ignores the call when no
+ * foreground service runs. A no-op on iOS.
+ */
+export function updateTransferForeground(
+  transferId: string,
+  deviceName: string,
+  fileName: string,
+  bytesDone: number,
+  bytesTotal: number,
+): void {
+  NativeDaakBgSched.updateForegroundSync(transferId, deviceName, fileName, bytesDone, bytesTotal);
+}
+
 export function stopTransferForeground(): Promise<void> {
   return NativeDaakBgSched.stopForegroundSync();
 }

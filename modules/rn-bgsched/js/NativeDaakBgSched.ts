@@ -29,6 +29,17 @@ export interface Spec extends TurboModule {
    * transfer is not killed. A no-op resolve on iOS, which has no equivalent.
    */
   startForegroundSync(label: string): Promise<void>;
+  /**
+   * Android only: the progress of one transfer for the notification. The
+   * native side passes at most one update each second. A no-op on iOS.
+   */
+  updateForegroundSync(
+    transferId: string,
+    deviceName: string,
+    fileName: string,
+    bytesDone: number,
+    bytesTotal: number,
+  ): void;
   stopForegroundSync(): Promise<void>;
   /**
    * Wakes the engine's outbox. NOT a drain: the outbox worker has its own

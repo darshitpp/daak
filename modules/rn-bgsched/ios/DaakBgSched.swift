@@ -80,6 +80,15 @@ class DaakBgSched: RCTEventEmitter {
     resolve(nil)
   }
 
+  /// Android only: the progress line of the transfer notification. iOS has
+  /// no foreground service, so the call does nothing.
+  @objc func updateForegroundSync(_ transferId: String,
+                                  deviceName: String,
+                                  fileName: String,
+                                  bytesDone: Double,
+                                  bytesTotal: Double) {
+  }
+
   @objc func stopForegroundSync(_ resolve: @escaping RCTPromiseResolveBlock,
                                reject: @escaping RCTPromiseRejectBlock) {
     resolve(nil)

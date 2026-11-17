@@ -6,6 +6,7 @@ vi.mock('@daak/rn-bgsched', () => ({
     scheduleAppRefresh: vi.fn(async () => {}),
     scheduleProcessing: vi.fn(async () => {}),
     startForegroundSync: vi.fn(async () => {}),
+    updateForegroundSync: vi.fn(),
     stopForegroundSync: vi.fn(async () => {}),
     enqueueDrain: vi.fn(async () => {}),
     requestBatteryExemption: vi.fn(async () => {}),
@@ -22,6 +23,7 @@ import {
   requestBatteryExemption,
   startTransferForeground,
   stopTransferForeground,
+  updateTransferForeground,
 } from './bgsched';
 import { titleFor } from './notifyTitle';
 
@@ -79,6 +81,11 @@ describe('the foreground / drain / battery affordances', () => {
     await startTransferForeground(titleFor(true, false)!);
     await startTransferForeground(titleFor(true, true)!);
     expect(native.startForegroundSync.mock.calls).toEqual([['Sending'], ['Sending and receiving']]);
+  });
+
+  it('passes the progress and the names through to the native service', () => {
+    updateTransferForeground('t1', 'Pixel', 'a.jpg', 10, 100);
+    expect(native.updateForegroundSync).toHaveBeenCalledWith('t1', 'Pixel', 'a.jpg', 10, 100);
   });
 
   it('stops the foreground service', async () => {

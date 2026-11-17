@@ -25,6 +25,7 @@ jest.mock('@daak/platform', () => ({
   initBackgroundSync: jest.fn(async () => {}),
   startTransferForeground: jest.fn(async () => {}),
   stopTransferForeground: jest.fn(async () => {}),
+  updateTransferForeground: jest.fn(),
   enqueueDrain: jest.fn(async () => {}),
   requestBatteryExemption: jest.fn(async () => {}),
   sweepPickedCopies: jest.fn(async () => {}),
@@ -37,6 +38,7 @@ import {
   startTransferForeground,
   stopTransferForeground,
   sweepPickedCopies,
+  updateTransferForeground,
 } from '@daak/platform';
 import type { DaakEngine, DaakEvent } from '@daak/core';
 
@@ -106,6 +108,33 @@ describe('startEngine: the foreground service and the one subscription', () => {
     expect(stopTransferForeground).toHaveBeenCalledTimes(1);
     expect(list).toHaveBeenCalledWith({ state: 'active' });
     list.mockRestore();
+  });
+
+  // Task 7: the progress line carries the device name and the file name of
+  // the transfer. The native side throttles and cleans them.
+  it('sends the progress with the device name and the file name', async () => {
+    await startEngine();
+    const peer = 'aa'.repeat(16);
+    const list = jest.spyOn(engine, 'listTransfers').mockResolvedValue([
+      {
+        transferId: 'r', peerDeviceId: peer, direction: 'in', kind: 'media',
+        state: 'active', bytesDone: 1, bytesTotal: 9, itemCount: 1, updatedAt: 1,
+      },
+    ]);
+    const devices = jest
+      .spyOn(engine, 'devices')
+      .mockResolvedValue([{ deviceId: peer, name: 'Pixel' } as never]);
+    const thread = jest.spyOn(engine, 'listThread').mockResolvedValue({
+      items: [{ transferId: 'r', itemIndex: 0, type: 'file', name: 'a.jpg' } as never],
+      olderCursor: null,
+    });
+    emit({ type: 'transfer.progress', transferId: 'r', bytesDone: 3, bytesTotal: 9 });
+    await waitFor(() =>
+      expect(updateTransferForeground).toHaveBeenLastCalledWith('r', 'Pixel', 'a.jpg', 3, 9),
+    );
+    list.mockRestore();
+    devices.mockRestore();
+    thread.mockRestore();
   });
 
   // transfer.failed is the other terminal arm. Missing it leaves a permanent
