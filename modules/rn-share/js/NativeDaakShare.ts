@@ -33,6 +33,15 @@ export interface Spec extends TurboModule {
    * Android only: iOS holds no URI grants and resolves at once. Never rejects.
    */
   releaseMedia(tokensJson: string): Promise<void>;
+  /**
+   * A JPEG thumbnail (at most 256 px on the long side) of the photo or video at
+   * `path`, as a `file://` URI in the app cache dir `thumbs`. Resolves `null`
+   * for a path outside the receive store and the picked-copy dir, a symlink, a
+   * `quarantine` path, a type that the file header does not name, an image above
+   * 64 megapixels or 256 MiB, a decode that takes more than 5 s, and every
+   * failure. Never rejects.
+   */
+  makeThumbnail(path: string): Promise<string | null>;
   consumePendingInbox(): Promise<string>;
   /** Drains ONLY `share-inbox/intent-sends/`. Never touches `batches/`. */
   consumeIntentSends(): Promise<string>;

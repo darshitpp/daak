@@ -32,6 +32,8 @@ import { onDirectShareUrl } from './src/direct-share';
 import { attachNotifyEngine, attachNotifyHost, onDesktopNotify } from './src/notify';
 import { relocateInboxFiles } from './src/relocate';
 import { attachPicker, nativeDesktopPickFiles } from './src/picker';
+// Deep import, never the @daak/platform barrel (see the note above the imports).
+import { sweepPickedCopies } from '@daak/platform/src/fspaths';
 import { openDashboard } from './src/window-host';
 
 // One engine for the whole process; popover and dashboard share the same engine
@@ -243,6 +245,10 @@ relocateInboxFiles(engine);
 // created at launch, so a picker attached after registration would race the
 // first render.
 attachPicker(nativeDesktopPickFiles);
+
+// Delete the thumbnails that nobody used for 7 days (DaakFsPaths.swift). It is
+// cleanup: not awaited, and it never rejects.
+void sweepPickedCopies();
 
 // FIRST-RUN ORDERING, and this is the whole reason this block is not the
 // one-liner it used to be.

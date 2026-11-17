@@ -107,6 +107,16 @@ describe('the desktop shell hands the picker to the composer', () => {
     expect(dashboard).not.toMatch(/onPickFolder=/);
   });
 
+  // Task 9b: macOS thumbnails go through DaakSystemShare. The thumbnail module
+  // reads the registry with `get`, so it never loads the @daak/rn-share barrel.
+  it('passes makeThumbnail from the deep platform import to the dashboard', () => {
+    expect(dashboard).toMatch(/makeThumbnail=\{\s*makeThumbnail\s*\}/);
+    expect(shells).toMatch(/import \{ makeThumbnail \} from '@daak\/platform\/src\/thumbnail'/);
+    const thumbnail = strip(readFileSync(join(__dirname, '..', '..', '..', 'packages', 'platform', 'src', 'thumbnail.ts'), 'utf8'));
+    expect(thumbnail).not.toMatch(/from '@daak\/rn-share'/);
+    expect(thumbnail).toMatch(/TurboModuleRegistry\.get<ThumbSource>\('DaakSystemShare'\)/);
+  });
+
   it('attaches the native panel at startup, next to the other attach calls', () => {
     // attachPicker must run in index.js, above both roots: a picker attached
     // after AppRegistry.registerComponent would race the first render of the

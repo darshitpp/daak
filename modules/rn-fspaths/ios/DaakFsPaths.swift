@@ -291,12 +291,15 @@ class DaakFsPaths: NSObject, UIDocumentPickerDelegate {
 
   /// Delete every copy under `<caches>/daak-send` that an earlier run left.
   /// A slot made after this sweep started belongs to a pick that runs now, so
-  /// the sweep keeps it.
+  /// the sweep keeps it. Then delete each thumbnail in `<caches>/thumbs` that
+  /// nobody used for 7 days. DaakShare.makeThumbnail sets the mtime of a
+  /// thumbnail at each use, so a thumbnail in use stays.
   @objc func sweepPickedCopies(_ resolve: @escaping RCTPromiseResolveBlock,
                                reject: @escaping RCTPromiseRejectBlock) {
     let started = Date()
     DispatchQueue.global(qos: .utility).async {
       let fm = FileManager.default
+      Self.sweepOldThumbnails()
       let slots = (try? fm.contentsOfDirectory(
         at: Self.pickedCopiesRoot(), includingPropertiesForKeys: [.creationDateKey],
         options: [])) ?? []
@@ -308,6 +311,25 @@ class DaakFsPaths: NSObject, UIDocumentPickerDelegate {
         }
       }
       resolve(nil)
+    }
+  }
+
+  /// A thumbnail that nobody used for this time is old.
+  private static let thumbnailMaxAge: TimeInterval = 7 * 24 * 60 * 60
+
+  /// Delete each file in `<caches>/thumbs` with an mtime older than 7 days.
+  /// Keep this dir equal to the one in DaakShare (DaakThumb).
+  private static func sweepOldThumbnails() {
+    let fm = FileManager.default
+    let dir = fm.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+      .appendingPathComponent("thumbs", isDirectory: true)
+    let limit = Date().addingTimeInterval(-thumbnailMaxAge)
+    let files = (try? fm.contentsOfDirectory(
+      at: dir, includingPropertiesForKeys: [.contentModificationDateKey], options: [])) ?? []
+    for file in files {
+      guard let used = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?
+        .contentModificationDate, used < limit else { continue }
+      try? fm.removeItem(at: file)
     }
   }
 

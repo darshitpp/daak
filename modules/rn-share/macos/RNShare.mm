@@ -1,13 +1,196 @@
 #import "RNShare.h"
 
+#import <AVFoundation/AVFoundation.h>
 #import <Cocoa/Cocoa.h>
+#import <CommonCrypto/CommonDigest.h>
+#import <ImageIO/ImageIO.h>
 #import <React/RCTUtils.h>
+#include <stdlib.h>
+#include <sys/stat.h>
 
 // The Services handler can run before the React bridge exists, so the list
 // lives at class level. A lock guards it.
 static NSMutableArray<NSString *> *sPendingFiles;
 static NSString *const kServiceFilesPending = @"DaakServiceFilesPending";
 static NSString *const kServiceFilesDismissed = @"DaakServiceFilesDismissed";
+
+
+// MARK: - Thumbnails
+//
+// The rules of makeThumbnail. Android has the same rules in ThumbPath.kt, and
+// iOS has them in DaakShare.swift (DaakThumb). Keep the three in step.
+
+static const long long kThumbMaxPixels = 64000000LL;
+static const long long kThumbMaxImageBytes = 256LL * 1024 * 1024;
+static const int kThumbMaxSide = 256;
+static const int64_t kThumbDeadlineSeconds = 5;
+
+typedef NS_ENUM(NSInteger, DaakThumbKind) { DaakThumbNone, DaakThumbImage, DaakThumbVideo };
+
+static dispatch_queue_t DaakThumbQueue(void) {
+  static dispatch_queue_t queue;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    queue = dispatch_queue_create("dev.darshit.daak.thumb",
+                                  dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_CONCURRENT, QOS_CLASS_UTILITY, 0));
+  });
+  return queue;
+}
+
+// realpath(3) of an existing path, or nil.
+static NSString *DaakRealPath(NSString *path) {
+  char buf[PATH_MAX];
+  if (realpath(path.fileSystemRepresentation, buf) == NULL) return nil;
+  return [NSString stringWithUTF8String:buf];
+}
+
+// The canonical file of `path`, or nil. The result is a regular file below the
+// receive store (its `staging` dir is below it) after realpath. macOS makes no
+// picked copy: the engine reads a picked file in place, so a sent file outside
+// the store gives the tile. A path whose last part is a symlink gives nil. A
+// path with a `quarantine` part gives nil.
+static NSString *DaakThumbResolve(NSString *path) {
+  if (![path hasPrefix:@"/"]) return nil;
+  struct stat st;
+  if (lstat(path.fileSystemRepresentation, &st) != 0 || S_ISLNK(st.st_mode)) return nil;
+  NSString *target = DaakRealPath(path);
+  if (target == nil) return nil;
+  if ([target.pathComponents containsObject:@"quarantine"]) return nil;
+  NSURL *docs = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
+  NSString *root = DaakRealPath([docs URLByAppendingPathComponent:@"daak/downloads" isDirectory:YES].path);
+  if (root == nil) return nil;
+  NSString *prefix = [root hasSuffix:@"/"] ? root : [root stringByAppendingString:@"/"];
+  if (![target hasPrefix:prefix]) return nil;
+  if (stat(target.fileSystemRepresentation, &st) != 0 || !S_ISREG(st.st_mode)) return nil;
+  return target;
+}
+
+// The first 32 hex digits of SHA-256 over the canonical path, the size, and the
+// mtime. The name never holds the peer file name.
+static NSString *DaakThumbCacheName(NSString *path, long long size, long long mtimeMillis) {
+  NSString *key = [NSString stringWithFormat:@"%@%C%lld%C%lld", path, (unichar)0, size, (unichar)0, mtimeMillis];
+  NSData *data = [key dataUsingEncoding:NSUTF8StringEncoding];
+  unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+  CC_SHA256(data.bytes, (CC_LONG)data.length, digest);
+  NSMutableString *hex = [NSMutableString stringWithCapacity:36];
+  for (int i = 0; i < 16; i++) [hex appendFormat:@"%02x", digest[i]];
+  [hex appendString:@".jpg"];
+  return hex;
+}
+
+static BOOL DaakThumbTooLarge(long long width, long long height) {
+  return width <= 0 || height <= 0 || width * height > kThumbMaxPixels;
+}
+
+// The type from the first 12 bytes of the file. The file name is not used.
+static DaakThumbKind DaakThumbSniff(NSData *header) {
+  const unsigned char *h = (const unsigned char *)header.bytes;
+  NSUInteger n = header.length;
+  BOOL (^at)(NSUInteger, const char *, NSUInteger) = ^BOOL(NSUInteger i, const char *b, NSUInteger len) {
+    return n >= i + len && memcmp(h + i, b, len) == 0;
+  };
+  if (at(0, "\xFF\xD8\xFF", 3)) return DaakThumbImage;
+  if (at(0, "\x89PNG\r\n\x1A\n", 8)) return DaakThumbImage;
+  if (at(0, "GIF87a", 6) || at(0, "GIF89a", 6)) return DaakThumbImage;
+  if (at(0, "RIFF", 4) && at(8, "WEBP", 4)) return DaakThumbImage;
+  if (at(4, "ftyp", 4) && n >= 12) {
+    NSString *brand = [[NSString alloc] initWithBytes:h + 8 length:4 encoding:NSASCIIStringEncoding];
+    if (brand == nil) return DaakThumbNone;
+    NSSet *heif = [NSSet setWithArray:@[ @"heic", @"heix", @"heim", @"heis", @"hevc", @"hevx", @"mif1", @"msf1" ]];
+    if ([heif containsObject:brand]) return DaakThumbImage;
+    if ([brand isEqualToString:@"avif"] || [brand isEqualToString:@"avis"]) return DaakThumbNone;
+    return DaakThumbVideo;
+  }
+  return DaakThumbNone;
+}
+
+// The size first, then an ImageIO thumbnail, so a decompression bomb never gets
+// a full-size buffer. The caller releases the result.
+static CGImageRef DaakThumbDecodeImage(NSURL *url) {
+  NSDictionary *noCache = @{(__bridge NSString *)kCGImageSourceShouldCache : @NO};
+  CGImageSourceRef source = CGImageSourceCreateWithURL((__bridge CFURLRef)url, (__bridge CFDictionaryRef)noCache);
+  if (source == NULL) return NULL;
+  CGImageRef image = NULL;
+  NSDictionary *props = CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(source, 0, (__bridge CFDictionaryRef)noCache));
+  NSNumber *w = props[(__bridge NSString *)kCGImagePropertyPixelWidth];
+  NSNumber *h = props[(__bridge NSString *)kCGImagePropertyPixelHeight];
+  if ([w isKindOfClass:NSNumber.class] && [h isKindOfClass:NSNumber.class] &&
+      !DaakThumbTooLarge(w.longLongValue, h.longLongValue)) {
+    NSDictionary *opts = @{
+      (__bridge NSString *)kCGImageSourceCreateThumbnailFromImageAlways : @YES,
+      (__bridge NSString *)kCGImageSourceThumbnailMaxPixelSize : @(kThumbMaxSide),
+      (__bridge NSString *)kCGImageSourceShouldCacheImmediately : @YES,
+      (__bridge NSString *)kCGImageSourceCreateThumbnailWithTransform : @YES,
+    };
+    image = CGImageSourceCreateThumbnailAtIndex(source, 0, (__bridge CFDictionaryRef)opts);
+  }
+  CFRelease(source);
+  return image;
+}
+
+// Write a JPEG (quality 0.7) to a temporary file, then move it to `out`.
+static NSString *DaakThumbWrite(CGImageRef image, NSURL *out) {
+  if (image == NULL) return nil;
+  NSFileManager *fm = NSFileManager.defaultManager;
+  NSString *tmpName = [NSString stringWithFormat:@"%@.%@.tmp", out.lastPathComponent, NSUUID.UUID.UUIDString];
+  NSURL *tmp = [out.URLByDeletingLastPathComponent URLByAppendingPathComponent:tmpName];
+  CGImageDestinationRef dest = CGImageDestinationCreateWithURL((__bridge CFURLRef)tmp, CFSTR("public.jpeg"), 1, NULL);
+  if (dest == NULL) return nil;
+  NSDictionary *props = @{(__bridge NSString *)kCGImageDestinationLossyCompressionQuality : @0.7};
+  CGImageDestinationAddImage(dest, image, (__bridge CFDictionaryRef)props);
+  BOOL ok = CGImageDestinationFinalize(dest);
+  CFRelease(dest);
+  // A second call for the same file can win the move. Its file is the same.
+  if (ok && ![fm moveItemAtURL:tmp toURL:out error:nil] && ![fm fileExistsAtPath:out.path]) ok = NO;
+  [fm removeItemAtURL:tmp error:nil];
+  return ok ? out.absoluteString : nil;
+}
+
+static void DaakThumbRender(NSString *path, void (^done)(NSString *_Nullable)) {
+  NSFileManager *fm = NSFileManager.defaultManager;
+  NSString *file = DaakThumbResolve(path);
+  if (file == nil) return done(nil);
+  NSDictionary *attrs = [fm attributesOfItemAtPath:file error:nil];
+  NSDate *mtime = attrs.fileModificationDate;
+  if (attrs == nil || mtime == nil) return done(nil);
+  long long size = (long long)attrs.fileSize;
+  NSFileHandle *handle = [NSFileHandle fileHandleForReadingAtPath:file];
+  NSData *header = [handle readDataUpToLength:12 error:nil];
+  [handle closeAndReturnError:nil];
+  DaakThumbKind kind = header != nil ? DaakThumbSniff(header) : DaakThumbNone;
+  if (kind == DaakThumbNone) return done(nil);
+
+  NSURL *caches = [fm URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject;
+  NSURL *dir = [caches URLByAppendingPathComponent:@"thumbs" isDirectory:YES];
+  [fm createDirectoryAtURL:dir withIntermediateDirectories:YES attributes:nil error:nil];
+  long long millis = llround(mtime.timeIntervalSince1970 * 1000.0);
+  NSURL *out = [dir URLByAppendingPathComponent:DaakThumbCacheName(file, size, millis)];
+  NSDictionary *made = [fm attributesOfItemAtPath:out.path error:nil];
+  if (made != nil && made.fileSize > 0) {
+    // The sweep deletes a thumbnail that nobody used for 7 days.
+    [fm setAttributes:@{NSFileModificationDate : [NSDate date]} ofItemAtPath:out.path error:nil];
+    return done(out.absoluteString);
+  }
+  NSURL *url = [NSURL fileURLWithPath:file];
+  if (kind == DaakThumbImage) {
+    if (size > kThumbMaxImageBytes) return done(nil);
+    CGImageRef image = DaakThumbDecodeImage(url);
+    NSString *result = DaakThumbWrite(image, out);
+    if (image != NULL) CGImageRelease(image);
+    return done(result);
+  }
+  // The poster frame of a video. AVFoundation runs it off the main thread.
+  AVAssetImageGenerator *generator = [AVAssetImageGenerator assetImageGeneratorWithAsset:[AVURLAsset URLAssetWithURL:url options:nil]];
+  generator.appliesPreferredTrackTransform = YES;
+  generator.maximumSize = CGSizeMake(kThumbMaxSide, kThumbMaxSide);
+  [generator generateCGImagesAsynchronouslyForTimes:@[ [NSValue valueWithCMTime:kCMTimeZero] ]
+                                  completionHandler:^(CMTime requested, CGImageRef image, CMTime actual,
+                                                      AVAssetImageGeneratorResult result, NSError *error) {
+                                    // The block holds the generator until the frame is ready.
+                                    (void)generator;
+                                    done(result == AVAssetImageGeneratorSucceeded ? DaakThumbWrite(image, out) : nil);
+                                  }];
+}
 
 @implementation RNShare {
   NSSharingServicePicker *_picker;
@@ -241,6 +424,27 @@ RCT_EXPORT_METHOD(pickDocuments : (BOOL)multiple resolve : (RCTPromiseResolveBlo
     [panel runModal];
     resolvePaths();
   }
+}
+
+// A JPEG thumbnail of `path` in `<caches>/thumbs`, as a `file://` URI, or null.
+// The rules are above this class. Each failure resolves null, so the UI shows
+// the extension tile. This never rejects and logs nothing, because a path is
+// user data. The work runs on a background queue; the method queue is main.
+RCT_EXPORT_METHOD(makeThumbnail : (NSString *)path resolve : (RCTPromiseResolveBlock)resolve reject : (RCTPromiseRejectBlock)reject) {
+  // One token: the first finish (the result or the deadline) takes it and
+  // resolves. A later finish finds no token and does nothing.
+  dispatch_semaphore_t token = dispatch_semaphore_create(1);
+  void (^finish)(NSString *_Nullable) = ^(NSString *_Nullable result) {
+    if (dispatch_semaphore_wait(token, DISPATCH_TIME_NOW) == 0) resolve(result ?: (id)[NSNull null]);
+  };
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, kThumbDeadlineSeconds * NSEC_PER_SEC), DaakThumbQueue(), ^{
+    finish(nil);
+  });
+  dispatch_async(DaakThumbQueue(), ^{
+    @autoreleasepool {
+      DaakThumbRender(path, finish);
+    }
+  });
 }
 
 @end

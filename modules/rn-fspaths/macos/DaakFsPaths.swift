@@ -178,10 +178,25 @@ class DaakFsPaths: NSObject {
     resolve(NSNull())
   }
 
-  /// No copy exists on macOS, so there is nothing to sweep.
+  /// No copy exists on macOS. The sweep deletes each thumbnail in
+  /// `<caches>/thumbs` that nobody used for 7 days. RNShare makeThumbnail sets
+  /// the mtime of a thumbnail at each use, so a thumbnail in use stays.
   @objc func sweepPickedCopies(_ resolve: @escaping RCTPromiseResolveBlock,
                                reject: @escaping RCTPromiseRejectBlock) {
-    resolve(NSNull())
+    DispatchQueue.global(qos: .utility).async {
+      let fm = FileManager.default
+      let dir = fm.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("thumbs", isDirectory: true)
+      let limit = Date().addingTimeInterval(-7 * 24 * 60 * 60)
+      let files = (try? fm.contentsOfDirectory(
+        at: dir, includingPropertiesForKeys: [.contentModificationDateKey], options: [])) ?? []
+      for file in files {
+        guard let used = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?
+          .contentModificationDate, used < limit else { continue }
+        try? fm.removeItem(at: file)
+      }
+      resolve(NSNull())
+    }
   }
 
   /// Ask for a folder and REMEMBER it.

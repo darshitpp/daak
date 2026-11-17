@@ -24,6 +24,15 @@ export interface Spec extends TurboModule {
    * Returns the paths that the Finder Services entry stored, then clears them.
    */
   takePendingFiles(): Promise<string[]>;
+  /**
+   * A JPEG thumbnail (at most 256 px on the long side) of the photo or video at
+   * `path`, as a `file://` URI in the app cache dir `thumbs`. Resolves `null`
+   * for a path outside the receive store (macOS makes no picked copy), a
+   * symlink, a `quarantine` path, a type that the file header does not name, an image above
+   * 64 megapixels or 256 MiB, a decode that takes more than 5 s, and every
+   * failure. Never rejects.
+   */
+  makeThumbnail(path: string): Promise<string | null>;
   addListener(eventName: string): void;
   removeListeners(count: number): void;
 }

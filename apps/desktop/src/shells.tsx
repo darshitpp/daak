@@ -38,6 +38,9 @@ import {
   downloadFolderName,
   folderStats,
 } from '@daak/platform/src/fspaths';
+// Deep import: the thumbnail module reads DaakSystemShare through
+// TurboModuleRegistry.get, never the @daak/rn-share barrel (see inbox-actions.ts).
+import { makeThumbnail } from '@daak/platform/src/thumbnail';
 
 // The peers the daemon reduced to "out of step", read off the SAME UiState the
 // shell already subscribes to. A bare runtime.getState().incompatible would be
@@ -245,6 +248,8 @@ export function DaakDashboardShell({ engine, runtime }: {
           // One panel picks files and folders, so there is no folder menu.
           pickLabel="Add files or folders"
           folderStats={folderStats}
+          // Thumbnails of received photos and videos (RNShare.mm makeThumbnail).
+          makeThumbnail={makeThumbnail}
           inboxActions={desktopInboxActions}
           // ONLY the dashboard branch gets this, and deliberately. The popover
           // is three peers and a file box; pairing is a one-time setup step a

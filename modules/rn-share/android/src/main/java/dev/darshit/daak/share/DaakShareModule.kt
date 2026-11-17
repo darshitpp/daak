@@ -3,6 +3,11 @@ package dev.darshit.daak.share
 import android.app.Activity
 import android.content.ClipData
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.ext.SdkExtensions
@@ -21,6 +26,9 @@ import java.io.FileNotFoundException
 import java.io.FileOutputStream
 import java.io.IOException
 import java.util.UUID
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 import kotlin.math.ceil
 import org.json.JSONArray
@@ -209,6 +217,141 @@ class DaakShareModule(private val ctx: ReactApplicationContext) : NativeDaakShar
       }
       promise.resolve(null)
     }
+  }
+
+  /**
+   * The decode threads. A decode that passes its deadline is not stopped, because
+   * BitmapFactory does not stop on an interrupt. Its result is dropped.
+   */
+  private val thumbPool = Executors.newCachedThreadPool { r -> Thread(r, "daak-thumb").apply { isDaemon = true } }
+
+  /**
+   * A JPEG thumbnail of `path` in `<cacheDir>/thumbs`, as a `file://` URI, or
+   * null. The rules are in ThumbPath. Each failure resolves null, so the UI
+   * shows the extension tile. This never rejects and logs nothing, because a
+   * path is user data.
+   */
+  override fun makeThumbnail(path: String, promise: Promise) {
+    thread(name = "daak-thumb-wait") {
+      val job = thumbPool.submit(Callable { thumbnail(path) })
+      val result = try {
+        job.get(5, TimeUnit.SECONDS)
+      } catch (_: Throwable) {
+        job.cancel(true)
+        null
+      }
+      promise.resolve(result)
+    }
+  }
+
+  private fun thumbnail(path: String): String? {
+    try {
+      // The receive store (its `staging` dir is below it) and the picked copies.
+      val roots = listOf(File(ctx.filesDir, "daak/downloads"), File(ctx.cacheDir, "daak-send"))
+      val file = ThumbPath.resolve(path, roots) ?: return null
+      val size = file.length()
+      val kind = ThumbPath.sniff(readHeader(file)) ?: return null
+      val dir = File(ctx.cacheDir, "thumbs").apply { mkdirs() }
+      val name = ThumbPath.cacheName(file.path, size, file.lastModified())
+      val out = File(dir, name)
+      if (out.isFile && out.length() > 0) {
+        // The sweep deletes a thumbnail that nobody used for 7 days.
+        out.setLastModified(System.currentTimeMillis())
+        return Uri.fromFile(out).toString()
+      }
+      val bitmap = when (kind) {
+        ThumbPath.Kind.IMAGE -> if (size > ThumbPath.MAX_IMAGE_BYTES) null else decodeImage(file)
+        ThumbPath.Kind.VIDEO -> decodePoster(file)
+      } ?: return null
+      val tmp = File(dir, "$name.${UUID.randomUUID()}.tmp")
+      try {
+        val written = FileOutputStream(tmp).use { bitmap.compress(Bitmap.CompressFormat.JPEG, 70, it) }
+        if (!written || !tmp.renameTo(out)) return null
+      } finally {
+        tmp.delete()
+        bitmap.recycle()
+      }
+      return Uri.fromFile(out).toString()
+    } catch (_: Throwable) {
+      // OutOfMemoryError too: a failed decode shows the tile and never stops the app.
+      return null
+    }
+  }
+
+  private fun readHeader(file: File): ByteArray {
+    val header = ByteArray(12)
+    var n = 0
+    file.inputStream().use { input ->
+      while (n < header.size) {
+        val got = input.read(header, n, header.size - n)
+        if (got < 0) break
+        n += got
+      }
+    }
+    return header.copyOf(n)
+  }
+
+  /** Bounds first, then a sampled decode, so a decompression bomb never gets a full-size buffer. */
+  private fun decodeImage(file: File): Bitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(file.path, bounds)
+    if (ThumbPath.tooLarge(bounds.outWidth, bounds.outHeight)) return null
+    val opts = BitmapFactory.Options().apply {
+      inSampleSize = ThumbPath.sampleSize(bounds.outWidth, bounds.outHeight)
+    }
+    val decoded = BitmapFactory.decodeFile(file.path, opts) ?: return null
+    return orient(fit(decoded), exifDegrees(file))
+  }
+
+  /** The first sync frame of a video. Only the poster frame is decoded. */
+  private fun decodePoster(file: File): Bitmap? {
+    val retriever = MediaMetadataRetriever()
+    try {
+      retriever.setDataSource(file.path)
+      val w = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+      val h = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+      if (ThumbPath.tooLarge(w, h)) return null
+      val frame = if (Build.VERSION.SDK_INT >= 27) {
+        retriever.getScaledFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+            ThumbPath.MAX_SIDE, ThumbPath.MAX_SIDE)
+      } else {
+        retriever.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+      } ?: return null
+      return fit(frame)
+    } finally {
+      retriever.release()
+    }
+  }
+
+  /** Scale so the long side is at most MAX_SIDE. */
+  private fun fit(bitmap: Bitmap): Bitmap {
+    val long = maxOf(bitmap.width, bitmap.height)
+    if (long <= ThumbPath.MAX_SIDE) return bitmap
+    val w = maxOf(1, bitmap.width * ThumbPath.MAX_SIDE / long)
+    val h = maxOf(1, bitmap.height * ThumbPath.MAX_SIDE / long)
+    val scaled = Bitmap.createScaledBitmap(bitmap, w, h, true)
+    if (scaled !== bitmap) bitmap.recycle()
+    return scaled
+  }
+
+  /** The EXIF rotation of a photo. A file with no EXIF gives 0. */
+  private fun exifDegrees(file: File): Int = try {
+    when (ExifInterface(file.path).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+      ExifInterface.ORIENTATION_ROTATE_90 -> 90
+      ExifInterface.ORIENTATION_ROTATE_180 -> 180
+      ExifInterface.ORIENTATION_ROTATE_270 -> 270
+      else -> 0
+    }
+  } catch (_: Throwable) {
+    0
+  }
+
+  private fun orient(bitmap: Bitmap, degrees: Int): Bitmap {
+    if (degrees == 0) return bitmap
+    val turned = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height,
+        Matrix().apply { postRotate(degrees.toFloat()) }, true)
+    if (turned !== bitmap) bitmap.recycle()
+    return turned
   }
 
   override fun consumePendingInbox(promise: Promise) = promise.resolve(ShareInbox.drainToJson(ctx))

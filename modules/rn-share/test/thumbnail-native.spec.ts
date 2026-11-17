@@ -1,0 +1,95 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+
+// The thumbnail rules live in native code. JUnit tests the Android rules
+// (android/src/test/.../ThumbPathTest.kt). iOS and macOS have no unit test
+// target, so this gate reads the sources and checks that each platform keeps
+// the rules. The device checks in the Task 9b report cover the decode.
+
+const ROOT = join(__dirname, '..');
+const read = (...parts: string[]) => readFileSync(join(ROOT, ...parts), 'utf8');
+
+const kotlinRules = read('android/src/main/java/dev/darshit/daak/share/ThumbPath.kt');
+const kotlinModule = read('android/src/main/java/dev/darshit/daak/share/DaakShareModule.kt');
+const swift = read('ios/DaakShare.swift');
+const mac = read('macos/RNShare.mm');
+
+/** The text of the function that starts at `start`, up to the next blank line at the same indent. */
+function body(source: string, start: string): string {
+  const at = source.indexOf(start);
+  expect(at, `missing: ${start}`).toBeGreaterThanOrEqual(0);
+  const end = source.indexOf('\n\n', at);
+  return source.slice(at, end < 0 ? undefined : end);
+}
+
+describe('native makeThumbnail', () => {
+  it('the spec declares makeThumbnail on DaakShare and DaakSystemShare', () => {
+    for (const spec of ['js/NativeDaakShare.ts', 'js/NativeDaakSystemShare.ts']) {
+      expect(read(spec)).toMatch(/makeThumbnail\(path: string\): Promise<string \| null>;/);
+    }
+    expect(read('ios/DaakShare.mm')).toMatch(/RCT_EXTERN_METHOD\(makeThumbnail:\(NSString \*\)path/);
+    expect(mac).toMatch(/RCT_EXPORT_METHOD\(makeThumbnail : \(NSString \*\)path/);
+    expect(kotlinModule).toMatch(/override fun makeThumbnail\(path: String, promise: Promise\)/);
+  });
+
+  it('a path outside the allowed dirs is rejected', () => {
+    // Each platform canonicalizes, refuses a symlink and a quarantine part, and
+    // compares the canonical path with its roots before it opens the file.
+    const kotlin = body(kotlinRules, 'fun resolve(');
+    expect(kotlin).toMatch(/Files\.isSymbolicLink/);
+    expect(kotlin).toMatch(/canonicalFile/);
+    expect(kotlin).toMatch(/"quarantine"/);
+    expect(kotlin).toMatch(/target\.startsWith\(r\) && target != r/);
+    expect(kotlinModule).toMatch(/val file = ThumbPath\.resolve\(path, roots\) \?: return null/);
+
+    const ios = body(swift, 'static func resolve(');
+    expect(ios).toMatch(/\.typeSymbolicLink/);
+    expect(ios).toMatch(/resolvingSymlinksInPath\(\)/);
+    expect(ios).toMatch(/"quarantine"/);
+    expect(ios).toMatch(/target\.hasPrefix\(r\.hasSuffix\("\/"\) \? r : r \+ "\/"\)/);
+    expect(swift).toMatch(/guard let file = resolve\(path\),/);
+
+    const macos = body(mac, 'static NSString *DaakThumbResolve(');
+    expect(macos).toMatch(/S_ISLNK/);
+    expect(macos).toMatch(/DaakRealPath\(path\)/);
+    expect(macos).toMatch(/@"quarantine"/);
+    expect(macos).toMatch(/\[target hasPrefix:prefix\]/);
+    expect(mac).toMatch(/NSString \*file = DaakThumbResolve\(path\);\n\s+if \(file == nil\) return done\(nil\);/);
+  });
+
+  it('a cache name never holds the file name', () => {
+    // The name is a hex SHA-256 prefix of path, size, and mtime, plus `.jpg`.
+    expect(body(kotlinRules, 'fun cacheName(')).toMatch(/MessageDigest\.getInstance\("SHA-256"\)[\s\S]*\.take\(32\) \+ "\.jpg"/);
+    expect(body(swift, 'static func cacheName(')).toMatch(/SHA256\.hash[\s\S]*prefix\(32\)\) \+ "\.jpg"/);
+    expect(body(mac, 'static NSString *DaakThumbCacheName(')).toMatch(/CC_SHA256[\s\S]*i < 16[\s\S]*@"\.jpg"/);
+    for (const source of [kotlinRules, body(swift, 'static func cacheName('), body(mac, 'static NSString *DaakThumbCacheName(')]) {
+      expect(source).not.toMatch(/lastPathComponent|\.name\b|getName\(/);
+    }
+  });
+
+  it('every platform keeps the decode limits', () => {
+    expect(kotlinRules).toMatch(/MAX_PIXELS = 64_000_000L/);
+    expect(kotlinRules).toMatch(/MAX_IMAGE_BYTES = 256L \* 1024 \* 1024/);
+    expect(kotlinRules).toMatch(/MAX_SIDE = 256/);
+    expect(kotlinModule).toMatch(/inJustDecodeBounds = true/);
+    expect(kotlinModule).toMatch(/job\.get\(5, TimeUnit\.SECONDS\)/);
+    expect(kotlinModule).toMatch(/Bitmap\.CompressFormat\.JPEG, 70/);
+
+    expect(swift).toMatch(/maxPixels = 64_000_000/);
+    expect(swift).toMatch(/maxImageBytes: Int64 = 256 \* 1024 \* 1024/);
+    expect(swift).toMatch(/kCGImageSourceThumbnailMaxPixelSize: maxSide/);
+    expect(swift).toMatch(/kCGImageSourceCreateThumbnailFromImageAlways: true/);
+    expect(swift).toMatch(/kCGImageSourceShouldCacheImmediately: true/);
+    expect(swift).toMatch(/appliesPreferredTrackTransform = true/);
+    expect(swift).toMatch(/deadline: TimeInterval = 5/);
+
+    expect(mac).toMatch(/kThumbMaxPixels = 64000000LL/);
+    expect(mac).toMatch(/kThumbMaxImageBytes = 256LL \* 1024 \* 1024/);
+    expect(mac).toMatch(/kThumbMaxSide = 256/);
+    expect(mac).toMatch(/kCGImageSourceCreateThumbnailFromImageAlways : @YES/);
+    expect(mac).toMatch(/kCGImageSourceShouldCacheImmediately : @YES/);
+    expect(mac).toMatch(/appliesPreferredTrackTransform = YES/);
+    expect(mac).toMatch(/kThumbDeadlineSeconds = 5/);
+  });
+});

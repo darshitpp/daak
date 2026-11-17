@@ -1,4 +1,7 @@
+import AVFoundation
+import CryptoKit
 import Foundation
+import ImageIO
 import Photos
 import PhotosUI
 import React
@@ -716,5 +719,205 @@ final class FolderPickerDelegate: NSObject, UIDocumentPickerDelegate {
         out.append(Entry(src: child, parts: p, isDir: false, size: Int64(v.fileSize ?? 0)))
       }
     }
+  }
+}
+
+// MARK: - Thumbnails
+
+extension DaakShare {
+  /// A JPEG thumbnail of `path` in `<caches>/thumbs`, as a `file://` URI, or
+  /// null. DaakThumb holds the rules. Each failure resolves null, so the UI
+  /// shows the extension tile. This never rejects and logs nothing, because a
+  /// path is user data.
+  @objc func makeThumbnail(_ path: String,
+                           resolve: @escaping RCTPromiseResolveBlock,
+                           reject: @escaping RCTPromiseRejectBlock) {
+    DaakThumb.make(path) { resolve($0 ?? NSNull()) }
+  }
+}
+
+/// The rules of makeThumbnail. Android has the same rules in ThumbPath.kt, and
+/// macOS has them in RNShare.mm. Keep the three in step.
+enum DaakThumb {
+  /// The decoder refuses an image above this count of pixels.
+  static let maxPixels = 64_000_000
+  /// The decoder refuses an image file larger than 256 MiB.
+  static let maxImageBytes: Int64 = 256 * 1024 * 1024
+  /// The long side of a thumbnail, in pixels.
+  static let maxSide = 256
+  /// A decode that takes longer than this resolves null.
+  static let deadline: TimeInterval = 5
+  private static let queue = DispatchQueue(
+    label: "dev.darshit.daak.thumb", qos: .utility, attributes: .concurrent)
+
+  enum Kind { case image, video }
+
+  /// Calls `done` once: with the result, or with nil at the deadline.
+  static func make(_ path: String, done: @escaping (String?) -> Void) {
+    let lock = NSLock()
+    var settled = false
+    let finish: (String?) -> Void = { result in
+      lock.lock()
+      let first = !settled
+      settled = true
+      lock.unlock()
+      if first { done(result) }
+    }
+    queue.asyncAfter(deadline: .now() + deadline) { finish(nil) }
+    queue.async { render(path, done: finish) }
+  }
+
+  private static func render(_ path: String, done: @escaping (String?) -> Void) {
+    let fm = FileManager.default
+    guard let file = resolve(path),
+          let attrs = try? fm.attributesOfItem(atPath: file.path),
+          let size = (attrs[.size] as? NSNumber)?.int64Value,
+          let mtime = attrs[.modificationDate] as? Date,
+          let kind = sniff(header(file))
+    else { return done(nil) }
+    let dir = fm.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+      .appendingPathComponent("thumbs", isDirectory: true)
+    try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+    let millis = Int64((mtime.timeIntervalSince1970 * 1000).rounded())
+    let out = dir.appendingPathComponent(cacheName(file.path, size: size, mtime: millis))
+    if let made = (try? fm.attributesOfItem(atPath: out.path))?[.size] as? NSNumber,
+       made.int64Value > 0 {
+      // The sweep deletes a thumbnail that nobody used for 7 days.
+      try? fm.setAttributes([.modificationDate: Date()], ofItemAtPath: out.path)
+      return done(out.absoluteString)
+    }
+    switch kind {
+    case .image:
+      guard size <= maxImageBytes, let image = decodeImage(file) else { return done(nil) }
+      done(write(image, to: out))
+    case .video:
+      decodePoster(file) { image in done(image.flatMap { write($0, to: out) }) }
+    }
+  }
+
+  /// The roots that makeThumbnail reads: the receive store (its `staging` dir is
+  /// below it) and the picked copies.
+  private static func roots() -> [URL] {
+    let fm = FileManager.default
+    let docs = fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
+    let caches = fm.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+    return [
+      docs.appendingPathComponent("daak/downloads", isDirectory: true),
+      caches.appendingPathComponent("daak-send", isDirectory: true),
+    ]
+  }
+
+  /// The canonical file of `path`, or nil. The result is a regular file below a
+  /// root after the symlinks and the `..` parts are resolved. A path whose last
+  /// part is a symlink gives nil. A path with a `quarantine` part gives nil.
+  static func resolve(_ path: String) -> URL? {
+    guard path.hasPrefix("/") else { return nil }
+    let fm = FileManager.default
+    // attributesOfItem does not follow a symlink in the last part.
+    if (try? fm.attributesOfItem(atPath: path))?[.type] as? FileAttributeType == .typeSymbolicLink {
+      return nil
+    }
+    let canonical = URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath()
+    let target = withoutPrivate(canonical.path)
+    if target.split(separator: "/").contains("quarantine") { return nil }
+    let inside = roots().contains { root in
+      let r = withoutPrivate(root.standardizedFileURL.resolvingSymlinksInPath().path)
+      return target.hasPrefix(r.hasSuffix("/") ? r : r + "/")
+    }
+    guard inside,
+          (try? fm.attributesOfItem(atPath: canonical.path))?[.type] as? FileAttributeType == .typeRegular
+    else { return nil }
+    return canonical
+  }
+
+  /// `resolvingSymlinksInPath` drops a leading `/private` only for a path that
+  /// exists. So drop it on both sides of a compare (see DaakFsPaths).
+  private static func withoutPrivate(_ path: String) -> String {
+    path.hasPrefix("/private/") ? String(path.dropFirst("/private".count)) : path
+  }
+
+  /// The first 32 hex digits of SHA-256 over the canonical path, the size, and
+  /// the mtime. The name never holds the peer file name.
+  static func cacheName(_ path: String, size: Int64, mtime: Int64) -> String {
+    let digest = SHA256.hash(data: Data("\(path)\u{0}\(size)\u{0}\(mtime)".utf8))
+    return String(digest.map { String(format: "%02x", $0) }.joined().prefix(32)) + ".jpg"
+  }
+
+  static func tooLarge(_ width: Int, _ height: Int) -> Bool {
+    width <= 0 || height <= 0 || width * height > maxPixels
+  }
+
+  private static func header(_ url: URL) -> [UInt8] {
+    guard let handle = try? FileHandle(forReadingFrom: url) else { return [] }
+    defer { try? handle.close() }
+    return [UInt8]((try? handle.read(upToCount: 12)) ?? Data())
+  }
+
+  private static let heifBrands: Set<String> = ["heic", "heix", "heim", "heis", "hevc", "hevx", "mif1", "msf1"]
+  private static let otherImageBrands: Set<String> = ["avif", "avis"]
+
+  /// The type from the first 12 bytes of the file. The file name is not used.
+  static func sniff(_ h: [UInt8]) -> Kind? {
+    func at(_ i: Int, _ b: [UInt8]) -> Bool { h.count >= i + b.count && Array(h[i..<i + b.count]) == b }
+    func ascii(_ i: Int, _ s: String) -> Bool { at(i, Array(s.utf8)) }
+    if at(0, [0xFF, 0xD8, 0xFF]) { return .image }
+    if at(0, [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) { return .image }
+    if ascii(0, "GIF87a") || ascii(0, "GIF89a") { return .image }
+    if ascii(0, "RIFF") && ascii(8, "WEBP") { return .image }
+    if ascii(4, "ftyp") && h.count >= 12 {
+      let brand = String(decoding: h[8..<12], as: UTF8.self)
+      if heifBrands.contains(brand) { return .image }
+      if otherImageBrands.contains(brand) { return nil }
+      return .video
+    }
+    return nil
+  }
+
+  /// The size first, then an ImageIO thumbnail, so a decompression bomb never
+  /// gets a full-size buffer.
+  private static func decodeImage(_ url: URL) -> CGImage? {
+    let noCache = [kCGImageSourceShouldCache: false] as CFDictionary
+    guard let source = CGImageSourceCreateWithURL(url as CFURL, noCache),
+          let props = CGImageSourceCopyPropertiesAtIndex(source, 0, noCache) as? [CFString: Any],
+          let w = (props[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue,
+          let h = (props[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue,
+          !tooLarge(w, h)
+    else { return nil }
+    let opts: [CFString: Any] = [
+      kCGImageSourceCreateThumbnailFromImageAlways: true,
+      kCGImageSourceThumbnailMaxPixelSize: maxSide,
+      kCGImageSourceShouldCacheImmediately: true,
+      kCGImageSourceCreateThumbnailWithTransform: true,
+    ]
+    return CGImageSourceCreateThumbnailAtIndex(source, 0, opts as CFDictionary)
+  }
+
+  /// The poster frame of a video. AVFoundation runs it off the main thread.
+  private static func decodePoster(_ url: URL, done: @escaping (CGImage?) -> Void) {
+    let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+    generator.appliesPreferredTrackTransform = true
+    generator.maximumSize = CGSize(width: maxSide, height: maxSide)
+    generator.generateCGImageAsynchronously(for: .zero) { image, _, _ in
+      // The closure holds the generator until the frame is ready.
+      _ = generator
+      done(image)
+    }
+  }
+
+  /// Write a JPEG (quality 0.7) to a temporary file, then move it to `out`.
+  private static func write(_ image: CGImage, to out: URL) -> String? {
+    let fm = FileManager.default
+    let tmp = out.deletingLastPathComponent()
+      .appendingPathComponent("\(out.lastPathComponent).\(UUID().uuidString).tmp")
+    defer { try? fm.removeItem(at: tmp) }
+    guard let dest = CGImageDestinationCreateWithURL(
+      tmp as CFURL, UTType.jpeg.identifier as CFString, 1, nil)
+    else { return nil }
+    CGImageDestinationAddImage(
+      dest, image, [kCGImageDestinationLossyCompressionQuality: 0.7] as CFDictionary)
+    guard CGImageDestinationFinalize(dest) else { return nil }
+    // A second call for the same file can win the move. Its file is the same.
+    if (try? fm.moveItem(at: tmp, to: out)) == nil && !fm.fileExists(atPath: out.path) { return nil }
+    return out.absoluteString
   }
 }

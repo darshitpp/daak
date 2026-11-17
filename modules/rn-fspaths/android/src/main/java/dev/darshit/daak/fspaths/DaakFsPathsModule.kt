@@ -287,6 +287,9 @@ class DaakFsPathsModule(reactContext: ReactApplicationContext) :
    * the sweep keeps it. The kernel writes file times from a coarse clock that
    * can be some milliseconds behind currentTimeMillis, so the start time is 1 s
    * early. An earlier run stopped more than 1 s before this start.
+   * Then it deletes each thumbnail in `<cacheDir>/thumbs` that nobody used for
+   * 7 days. DaakShareModule.makeThumbnail sets the mtime of a thumbnail at each
+   * use, so a thumbnail in use stays.
    */
   @ReactMethod
   override fun sweepPickedCopies(promise: Promise) {
@@ -294,6 +297,10 @@ class DaakFsPathsModule(reactContext: ReactApplicationContext) :
     thread(name = "daak-sweep-copies") {
       // An uncaught throw on this thread stops the app, so catch everything.
       try {
+        val oldThumb = System.currentTimeMillis() - 7L * 24 * 60 * 60 * 1000
+        for (thumb in File(reactApplicationContext.cacheDir, "thumbs").listFiles() ?: emptyArray()) {
+          if (thumb.lastModified() < oldThumb) thumb.delete()
+        }
         for (slot in pickedCopiesRoot().listFiles() ?: emptyArray()) {
           if (slot.lastModified() >= started) continue
           if (!slot.deleteRecursively()) {
