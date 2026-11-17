@@ -240,6 +240,12 @@ interface LiveDevices {
 
 const LiveCtx = createContext<LiveDevices | null>(null);
 
+// A rejected read is tried again after this delay, up to READ_TRIES reads in a
+// row. The app root mounts the store before the engine start ends, and
+// `devices()` rejects until the engine runs.
+const READ_RETRY_MS = 1000;
+const READ_TRIES = 10;
+
 // These events can change `paired`, which no device event carries.
 const REFETCH_ON: ReadonlySet<DaakEvent['type']> = new Set<DaakEvent['type']>(['pairing.done']);
 
@@ -273,6 +279,9 @@ export function UiStateProvider({ engine, children }: { engine: DaakEngine; chil
     // Only the newest read may write. An older answer that arrives late is stale.
     let generation = 0;
     let reading = false;
+    // The rejected reads in a row, and the timer of the next try.
+    let failures = 0;
+    let retry: ReturnType<typeof setTimeout> | null = null;
     const apply = (e: DaakEvent) => {
       dispatch(e);
       const id = deviceIdOf(e);
@@ -288,12 +297,14 @@ export function UiStateProvider({ engine, children }: { engine: DaakEngine; chil
       events.forEach(apply);
     };
     const read = () => {
+      if (retry !== null) { clearTimeout(retry); retry = null; }
       const gen = ++generation;
       reading = true;
       void engine.devices().then(
         (devices) => {
           if (!alive || gen !== generation) return;
           reading = false;
+          failures = 0;
           // The next render sets the same ids. A held event checks them now.
           for (const d of devices) known.current.add(d.deviceId);
           dispatch({ type: 'devices.loaded', devices });
@@ -305,6 +316,8 @@ export function UiStateProvider({ engine, children }: { engine: DaakEngine; chil
           if (!alive || gen !== generation) return;
           reading = false;
           setError(e instanceof Error ? e.message : 'the engine did not answer with a device list');
+          failures += 1;
+          if (failures < READ_TRIES) retry = setTimeout(read, READ_RETRY_MS);
           settleFirst();
         },
       );
@@ -316,6 +329,7 @@ export function UiStateProvider({ engine, children }: { engine: DaakEngine; chil
     });
     return () => {
       alive = false;
+      if (retry !== null) clearTimeout(retry);
       off();
     };
   }, [engine]);

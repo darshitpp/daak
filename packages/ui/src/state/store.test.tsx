@@ -7,7 +7,7 @@ import { fakeEngine } from '../testing/fakeEngine';
 import { ToastProvider } from '../components/Toast';
 import { DashboardScreen } from '../screens/DashboardScreen';
 import { ThreadScreen } from '../screens/ThreadScreen';
-import { deviceStatus, initialUiState, reduceUiState, useDevice, useDevices, type UiAction, type UiState } from './store';
+import { deviceStatus, initialUiState, reduceUiState, useDevice, useDevices, useDevicesLoad, type UiAction, type UiState } from './store';
 
 const device = (deviceId: string, name: string) => ({ deviceId, name, addr: '1.2.3.4:40001', online: true });
 const entry = (payloadId: string) => ({ payloadId, transferId: 't', peerDeviceId: 'p', kind: 'text' as const, itemCount: 1, summary: 'msg', receivedAt: 0, savedPaths: [] });
@@ -386,6 +386,58 @@ describe('live device status (UiStateProvider)', () => {
     };
     expect(await count(1)).toBe(1);
     expect(await count(5)).toBe(1);
+  });
+
+  function Load() {
+    const { loaded, error } = useDevicesLoad();
+    return <Text testID="load">{`${loaded ? 'loaded' : 'waiting'}:${error}`}</Text>;
+  }
+
+  it('a failed first read is retried and loads the devices with no event', async () => {
+    jest.useFakeTimers();
+    try {
+      const engine = fakeEngine([peerA]);
+      const devices = jest.spyOn(engine, 'devices').mockRejectedValueOnce(new Error('engine not started'));
+      render(<EngineProvider engine={engine}><Probe id={A} /><Load /></EngineProvider>);
+      await flush();
+      expect(screen.getByTestId('load').props.children).toBe('waiting:engine not started');
+      expect(screen.getByTestId(`status-${A}`).props.children).toBe('none');
+      await act(async () => { jest.advanceTimersByTime(1000); });
+      expect(devices).toHaveBeenCalledTimes(2);
+      expect(screen.getByTestId('load').props.children).toBe('loaded:');
+      expect(screen.getByTestId(`status-${A}`).props.children).toBe('online');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('the retry stops after the last try and keeps the error', async () => {
+    jest.useFakeTimers();
+    try {
+      const engine = fakeEngine([peerA]);
+      const devices = jest.spyOn(engine, 'devices').mockRejectedValue(new Error('engine not started'));
+      const view = render(<EngineProvider engine={engine}><Load /></EngineProvider>);
+      for (let i = 0; i < 20; i += 1) await act(async () => { jest.advanceTimersByTime(1000); });
+      expect(devices).toHaveBeenCalledTimes(10);
+      expect(screen.getByTestId('load').props.children).toBe('waiting:engine not started');
+      // An event-driven read still works after the last try.
+      devices.mockResolvedValue([peerA]);
+      emit(engine, { type: 'pairing.done', deviceId: A });
+      await flush();
+      expect(screen.getByTestId('load').props.children).toBe('loaded:');
+      view.unmount();
+      // Unmount clears a pending retry: no read runs after it.
+      const other = fakeEngine([peerA]);
+      const otherReads = jest.spyOn(other, 'devices').mockRejectedValue(new Error('engine not started'));
+      const second = render(<EngineProvider engine={other}><Load /></EngineProvider>);
+      await flush();
+      expect(otherReads).toHaveBeenCalledTimes(1);
+      second.unmount();
+      await act(async () => { jest.advanceTimersByTime(5000); });
+      expect(otherReads).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('one event changes Dashboard and Thread together', async () => {
