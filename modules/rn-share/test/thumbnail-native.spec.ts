@@ -107,13 +107,16 @@ describe('native makeThumbnail', () => {
     expect(swift).toMatch(/maxDecodes = 3/);
     expect(swift).toMatch(/guard gate\.wait\(timeout: \.now\(\)\) == \.success else \{ return done\(nil\) \}/);
     expect(swift).toMatch(/timerQueue\.asyncAfter\(deadline: \.now\(\) \+ deadline\)/);
-    expect(swift).toMatch(/cancelAllCGImageGeneration\(\)/);
+    // Fix round 2 (N1): the cancel runs off the serial timer queue.
+    expect(swift).toMatch(/if let generator \{ queue\.async \{ generator\.cancelAllCGImageGeneration\(\) \} \}/);
+    expect(swift).not.toMatch(/job\.generator\?\.cancelAllCGImageGeneration/);
     expect(swift).toMatch(/finish\(result\)\n\s+\/\/ The decode really ends here, so its slot goes back\.\n\s+gate\.signal\(\)/);
 
     expect(mac).toMatch(/kThumbMaxDecodes = 3/);
     expect(mac).toMatch(/dispatch_semaphore_wait\(DaakThumbGate\(\), DISPATCH_TIME_NOW\) != 0/);
     expect(mac).toMatch(/kThumbDeadlineSeconds \* NSEC_PER_SEC\), DaakThumbTimerQueue\(\)/);
-    expect(mac).toMatch(/\[job\.generator cancelAllCGImageGeneration\]/);
+    expect(mac).toMatch(/dispatch_async\(DaakThumbQueue\(\), \^\{ \[generator cancelAllCGImageGeneration\]; \}\)/);
+    expect(mac).not.toMatch(/\[job\.generator cancelAllCGImageGeneration\]/);
     expect(mac).toMatch(/dispatch_semaphore_signal\(DaakThumbGate\(\)\)/);
   });
 

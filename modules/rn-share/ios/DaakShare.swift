@@ -780,9 +780,12 @@ enum DaakThumb {
       if first { done(result) }
     }
     timerQueue.asyncAfter(deadline: .now() + deadline) {
-      // The video decode stops here. An image decode runs to its end.
-      job.generator?.cancelAllCGImageGeneration()
+      // The video decode stops here. An image decode runs to its end. The
+      // cancel runs OFF this queue: AVFoundation can call the handler inside the
+      // cancel, and the handler does a timerQueue.sync.
+      let generator = job.generator
       job.generator = nil
+      if let generator { queue.async { generator.cancelAllCGImageGeneration() } }
       let first = !job.settled
       job.settled = true
       if first { done(nil) }

@@ -485,9 +485,12 @@ RCT_EXPORT_METHOD(makeThumbnail : (NSString *)path resolve : (RCTPromiseResolveB
   }
   DaakThumbJob *job = [DaakThumbJob new];
   dispatch_after(dispatch_time(DISPATCH_TIME_NOW, kThumbDeadlineSeconds * NSEC_PER_SEC), DaakThumbTimerQueue(), ^{
-    // The video decode stops here. An image decode runs to its end.
-    [job.generator cancelAllCGImageGeneration];
+    // The video decode stops here. An image decode runs to its end. The cancel
+    // runs OFF this queue: AVFoundation can call the handler inside the cancel,
+    // and the handler does a dispatch_sync onto this queue.
+    AVAssetImageGenerator *generator = job.generator;
     job.generator = nil;
+    if (generator != nil) dispatch_async(DaakThumbQueue(), ^{ [generator cancelAllCGImageGeneration]; });
     if (!job.settled) {
       job.settled = YES;
       resolve([NSNull null]);
