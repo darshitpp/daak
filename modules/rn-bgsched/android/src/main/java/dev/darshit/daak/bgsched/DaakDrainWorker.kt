@@ -47,7 +47,7 @@ class DaakDrainWorker(context: Context, params: WorkerParameters) :
           // live engine in this process.
           DaakWake.wake?.invoke()
           if (isTransferActive()) {
-            DaakSyncService.start(applicationContext, "Sending with Daak")
+            DaakSyncService.start(applicationContext, NotifyTitle.DEFAULT)
           }
         } catch (t: Throwable) {
           Log.w("DaakDrainWorker", "background wake failed", t)

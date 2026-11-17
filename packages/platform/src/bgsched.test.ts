@@ -23,6 +23,7 @@ import {
   startTransferForeground,
   stopTransferForeground,
 } from './bgsched';
+import { titleFor } from './notifyTitle';
 
 const native = vi.mocked(NativeDaakBgSched);
 
@@ -67,9 +68,17 @@ describe('initBackgroundSync', () => {
 });
 
 describe('the foreground / drain / battery affordances', () => {
-  it('passes the label through to the native service', async () => {
-    await startTransferForeground('Sending with Daak');
-    expect(native.startForegroundSync).toHaveBeenCalledWith('Sending with Daak');
+  it('passes the direction title through to the native service', async () => {
+    await startTransferForeground(titleFor(true, false)!);
+    expect(native.startForegroundSync).toHaveBeenCalledWith('Sending');
+  });
+
+  // A second start on a running service replaces its notification. That is
+  // the title update path: no separate native update call exists.
+  it('passes a changed title through on the next start', async () => {
+    await startTransferForeground(titleFor(true, false)!);
+    await startTransferForeground(titleFor(true, true)!);
+    expect(native.startForegroundSync.mock.calls).toEqual([['Sending'], ['Sending and receiving']]);
   });
 
   it('stops the foreground service', async () => {

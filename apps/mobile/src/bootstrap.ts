@@ -29,6 +29,9 @@ import type { BatchDriver, InboundShareItem } from '@daak/platform';
 // package barrel is the TurboModule and is not needed here.
 import { failedSendNotice, failureKey, receivedFolders, receivedText } from '@daak/rn-notify/js/actions';
 import type { ReceivedPlaces } from '@daak/rn-notify/js/actions';
+// A deep import: notifyTitle.ts imports only a type. A test that mocks the
+// @daak/platform barrel still runs the real title tracker.
+import { createTransferTitle } from '@daak/platform/src/notifyTitle';
 import { isLibraryPath } from '@daak/ui';
 import { onReceived } from './shareNotifier';
 import { libraryOf, photosHost } from './photosHost';
@@ -318,24 +321,20 @@ export async function startEngine(): Promise<void> {
   // right: two live subscriptions for two unrelated reasons is the shape that
   // turns into N per remount.
   unsubscribeEngine?.();
-  // A foreground-service start per progress event would be one OS start per
-  // chunk, so membership is tracked here rather than in the handler. Cleared on
-  // any terminal transfer event, which is the only place it can be wrong: a
-  // transfer that ends without done/failed leaves the service up. That is a
-  // stale notification, not a lost send, and a stop() would race the next
-  // transfer's start(). R87: this note used to call the tracking a boolean
-  // latch and a per-transfer refcount future work, which is what the next
-  // paragraph says is already done; a reader taking it at face value restores
-  // the boolean.
-  // A SET, not a boolean, because concurrent transfers already arrive: the
-  // outbox drains rows in a loop and several peers can be online at once. One
-  // shared boolean let A's done stop the service while B was still sending,
-  // leaving B unprotected until its next chunk -- the whole stall, on a peer
-  // that has gone quiet. Start on 0 -> 1, stop on 1 -> 0; the OS sees one start
-  // per overlap window rather than one per chunk. A transfer that ends
-  // without done/failed leaves its id in the set, which is a stale
-  // notification and not a lost send (the outbox retries).
-  const inFlight = new Set<string>();
+  // The foreground service follows the running transfers. createTransferTitle
+  // tracks them and reports the title only when it changes, so the OS sees one
+  // start for each change and not one for each chunk. A SET of transfers, not a
+  // boolean: the outbox drains rows in a loop and several peers can be online
+  // at once, so A's done must not stop the service while B still runs.
+  // A title is a start: a second start on a running service replaces its
+  // notification. `null` is the stop. The progress event has no direction, so
+  // the engine row gives it. Both the sender and the receiver set their row
+  // to `active` before the first progress event.
+  const transferTitle = createTransferTitle({
+    direction: async (id) =>
+      (await engine.listTransfers({ state: 'active' })).find((t) => t.transferId === id)?.direction ?? 'out',
+    onTitle: (title) => void (title === null ? stopTransferForeground() : startTransferForeground(title)),
+  });
   driver ??= createBatchDriver({
     engine,
     // `release` gives back the Android read grants of the sources when a plan
@@ -387,16 +386,7 @@ export async function startEngine(): Promise<void> {
     // R42/GAP 3: the plan's wireBackground opens a SECOND engine.on to do this.
     // It lives here, on the ONE subscription, for the reason every other branch
     // is here. Android only; iOS resolves both as no-ops natively.
-    if (e.type === 'transfer.progress' && !inFlight.has(e.transferId)) {
-      inFlight.add(e.transferId);
-      if (inFlight.size > 1) return;
-      void startTransferForeground('Sending with Daak');
-    }
-    if (e.type === 'transfer.done' || e.type === 'transfer.failed') {
-      if (inFlight.delete(e.transferId) && inFlight.size === 0) {
-        void stopTransferForeground();
-      }
-    }
+    transferTitle(e);
     // Task 12: the failed-send banner, on the ONE subscription.
     if (e.type === 'transfer.failed') void notifyFailedOnce(engine, e.transferId);
   });

@@ -349,7 +349,10 @@ describe('startEngine failed-send notification', () => {
     fire({ type: 'transfer.item', transferId: tid, itemIndex: 0, state: 'failed' });
     await settle();
     expect(posted).not.toHaveBeenCalled();
-    expect(list).not.toHaveBeenCalled();
+    // The failed-send lookup (`listTransfers()` with no filter) does not run.
+    // The one lookup is the notification title: the direction of the new
+    // transfer, from the active rows (Task 6).
+    expect(list.mock.calls).toEqual([[{ state: 'active' }]]);
   });
 
   it('posts nothing for the all-zero id of an inbound failure', async () => {

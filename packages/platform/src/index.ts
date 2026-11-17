@@ -9,6 +9,7 @@ export * from './fspaths';
 export * from './inbound';
 export * from './notify';
 export * from './notify-prefs';
+export * from './notifyTitle';
 export * from './onboarding';
 export * from './permission-rows';
 export * from './pairing';

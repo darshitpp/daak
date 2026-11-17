@@ -85,6 +85,29 @@ describe('startEngine: the foreground service and the one subscription', () => {
     await waitFor(() => expect(startTransferForeground).toHaveBeenCalledTimes(1));
   });
 
+  // Task 6: the title follows the direction of the engine row, and a change
+  // of the running set starts the service again with the new title.
+  it('the title follows the direction of the running transfers', async () => {
+    await startEngine();
+    const row = (transferId: string, direction: 'in' | 'out') => ({
+      transferId, peerDeviceId: 'aa'.repeat(16), direction, kind: 'media' as const,
+      state: 'active', bytesDone: 1, bytesTotal: 9, itemCount: 1, updatedAt: 1,
+    });
+    const list = jest
+      .spyOn(engine, 'listTransfers')
+      .mockResolvedValue([row('r', 'in'), row('s', 'out')]);
+    emit({ type: 'transfer.progress', transferId: 'r', bytesDone: 1, bytesTotal: 9 });
+    await waitFor(() => expect(startTransferForeground).toHaveBeenLastCalledWith('Receiving'));
+    emit({ type: 'transfer.progress', transferId: 's', bytesDone: 1, bytesTotal: 9 });
+    await waitFor(() => expect(startTransferForeground).toHaveBeenLastCalledWith('Sending and receiving'));
+    emit({ type: 'transfer.done', transferId: 'r' });
+    expect(startTransferForeground).toHaveBeenLastCalledWith('Sending');
+    emit({ type: 'transfer.done', transferId: 's' });
+    expect(stopTransferForeground).toHaveBeenCalledTimes(1);
+    expect(list).toHaveBeenCalledWith({ state: 'active' });
+    list.mockRestore();
+  });
+
   // transfer.failed is the other terminal arm. Missing it leaves a permanent
   // notification in the tray claiming work that already failed.
   it('stops on a failure too', async () => {

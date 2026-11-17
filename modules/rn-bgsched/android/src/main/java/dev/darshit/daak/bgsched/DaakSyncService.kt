@@ -64,7 +64,10 @@ class DaakSyncService : Service() {
     val notification: Notification =
         NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.stat_sys_upload)
-            .setContentTitle(intent?.getStringExtra(EXTRA_LABEL) ?: "Sending with Daak")
+            // JS calls start again with a new title when the set of running
+            // transfers changes. startForeground with the same NOTIF_ID then
+            // replaces the notification, so the title follows the transfers.
+            .setContentTitle(intent?.getStringExtra(EXTRA_LABEL) ?: NotifyTitle.DEFAULT)
             .setOngoing(true)
             .build()
     try {
