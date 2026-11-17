@@ -29,6 +29,7 @@ const uncommented = (p: string) => stripXmlComments(read(p));
 const app = 'apps/mobile/ios/Daak/Daak.entitlements';
 const appex = 'apps/mobile/ios/DaakShareExtension/DaakShareExtension.entitlements';
 const widget = 'apps/mobile/ios/DaakLiveActivity/DaakLiveActivity.entitlements';
+const content = 'apps/mobile/ios/DaakNotificationContent/DaakNotificationContent.entitlements';
 const sim = 'apps/mobile/ios/Daak/Daak.simulator.entitlements';
 const pbxproj = 'apps/mobile/ios/Daak.xcodeproj/project.pbxproj';
 
@@ -41,6 +42,7 @@ describe('the shipped iOS entitlements request no App Group', () => {
     [app],
     [appex],
     [widget],
+    [content],
   ])('holds no application-groups key and no group string in %s', (path) => {
     const xml = uncommented(path);
     expect(xml).not.toMatch(/<key>com\.apple\.security\.application-groups<\/key>/);
@@ -87,13 +89,14 @@ describe('DAAK_EMBED_PAID_TARGETS is off', () => {
   it.each([
     ['DAAK_APP_ENTITLEMENTS_NO', 'Daak/Daak.entitlements'],
     ['DAAK_SHARE_ENTITLEMENTS_NO', 'DaakShareExtension/DaakShareExtension.entitlements'],
+    ['DAAK_CONTENT_ENTITLEMENTS_NO', 'DaakNotificationContent/DaakNotificationContent.entitlements'],
   ])('maps %s to the file with no App Group', (name, path) => {
     expect(count(new RegExp(`^\\t+${name} = ${path.replace(/[./]/g, '\\$&')};$`, 'gm'))).toBe(2);
   });
 
-  it('selects the device entitlements through the setting in all 4 configurations', () => {
+  it('selects the device entitlements through the setting in all 6 configurations', () => {
     expect(
-      count(/CODE_SIGN_ENTITLEMENTS = "\$\(DAAK_(APP|SHARE)_ENTITLEMENTS_\$\(DAAK_EMBED_PAID_TARGETS\)\)";/g),
-    ).toBe(4);
+      count(/CODE_SIGN_ENTITLEMENTS = "\$\(DAAK_(APP|SHARE|CONTENT)_ENTITLEMENTS_\$\(DAAK_EMBED_PAID_TARGETS\)\)";/g),
+    ).toBe(6);
   });
 });

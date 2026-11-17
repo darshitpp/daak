@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'child_process';
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
@@ -116,8 +116,34 @@ describeOnMac('check-ipa-targets.sh', () => {
     expect(r.out).toContain('PlugIns/DaakLiveActivity.appex');
   });
 
-  it('passes in on mode when the share extension and the Live Activity widget are embedded', () => {
-    expect(run(app({ appex: ['DaakShareExtension.appex', 'DaakLiveActivity.appex'] }), 'on').code).toBe(0);
+  it('fails in on mode when the notification content extension is missing', () => {
+    const r = run(app({ appex: ['DaakShareExtension.appex', 'DaakLiveActivity.appex'] }), 'on');
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('PlugIns/DaakNotificationContent.appex is missing');
+  });
+
+  it('fails in off mode when the app embeds the notification content extension', () => {
+    const r = run(app({ appex: ['DaakNotificationContent.appex'] }), 'off', file('e10.plist', plist('')));
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('PlugIns/DaakNotificationContent.appex');
+  });
+
+  it('fails in off mode when the app embeds the share extension', () => {
+    const r = run(app({ appex: ['DaakShareExtension.appex'] }), 'off', file('e11.plist', plist('')));
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('PlugIns/DaakShareExtension.appex');
+  });
+
+  it('fails in off mode when a signed device app embeds all three extensions', () => {
+    const all = ['DaakShareExtension.appex', 'DaakLiveActivity.appex', 'DaakNotificationContent.appex'];
+    const r = run(app({ appex: all, sign: true }), 'off', file('e12.plist', plist('')));
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('the mode is off, but the app embeds');
+  });
+
+  it('passes in on mode when the three extensions are embedded', () => {
+    const all = ['DaakShareExtension.appex', 'DaakLiveActivity.appex', 'DaakNotificationContent.appex'];
+    expect(run(app({ appex: all }), 'on').code).toBe(0);
   });
 
   it('fails on a mode that is not off or on', () => {
@@ -178,5 +204,20 @@ describeOnMac('check-ipa-targets.sh', () => {
   it('a signed simulator app with a keychain access group fails in off mode', () => {
     const r = run(app({ platform: 'iPhoneSimulator', sign: true, signedEntitlements: KEYCHAIN }), 'off');
     expect(r.code).toBe(1);
+  });
+});
+
+// A source pin that runs on every platform. Mode on must require each paid-team
+// extension. Removing the share extension from the list would let an ON build
+// ship without it, with a green check.
+describe('EXPECTED_APPEX in check-ipa-targets.sh', () => {
+  it('names the share extension, the Live Activity widget, and the content extension', () => {
+    const src = readFileSync(script, 'utf8');
+    const line = src.match(/^EXPECTED_APPEX=\(([^)]*)\)$/m);
+    expect(line?.[1].split(/\s+/)).toEqual([
+      'DaakShareExtension.appex',
+      'DaakLiveActivity.appex',
+      'DaakNotificationContent.appex',
+    ]);
   });
 });

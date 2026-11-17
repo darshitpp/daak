@@ -14,14 +14,24 @@
 		13B07FBC1A68108700A75B9A /* AppDelegate.mm in Sources */ = {isa = PBXBuildFile; fileRef = 13B07FB01A68108700A75B9A /* AppDelegate.mm */; };
 		13B07FBF1A68108700A75B9A /* Images.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 13B07FB51A68108700A75B9A /* Images.xcassets */; };
 		13B07FC11A68108700A75B9A /* main.m in Sources */ = {isa = PBXBuildFile; fileRef = 13B07FB71A68108700A75B9A /* main.m */; };
+		2969D5033FA834CF5793499C /* ThumbPathValidator.swift in Sources */ = {isa = PBXBuildFile; fileRef = E05F8B1163A90AF1F9E1D676 /* ThumbPathValidator.swift */; };
+		374B4C8579D5317D385C5624 /* DaakAppGroup.swift in Sources */ = {isa = PBXBuildFile; fileRef = F67DD3F377BCFA06B228F9E5 /* DaakAppGroup.swift */; };
+		4F634A90F7AAC1A1DA3CFEBD /* NotificationViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5D0CD955026C80B9C2432F3F /* NotificationViewController.swift */; };
+		54CBEB548472230BBE747525 /* ThumbPathValidator.swift in Sources */ = {isa = PBXBuildFile; fileRef = E05F8B1163A90AF1F9E1D676 /* ThumbPathValidator.swift */; };
 		55A9C21AEF6B5738AC2647FA /* DaakTransferAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = E45AD1527CB0016C140E95F0 /* DaakTransferAttributes.swift */; };
 		64DA3B1B1BA2542A404D5407 /* ActivityKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F24DF9C112503C0BC6660E5A /* ActivityKit.framework */; settings = {ATTRIBUTES = (Weak, ); }; };
+		6FF79C85A2D28153693C9D07 /* ThumbPathValidator.swift in Sources */ = {isa = PBXBuildFile; fileRef = E05F8B1163A90AF1F9E1D676 /* ThumbPathValidator.swift */; };
 		704FF04037BD60DE0CF6DD65 /* DaakTransferAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = E45AD1527CB0016C140E95F0 /* DaakTransferAttributes.swift */; };
+		726516B58C534795CFFD2614 /* NotificationThumbStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53B159243357662B0EE87A12 /* NotificationThumbStore.swift */; };
+		752151413DCE1AD16484696B /* NotificationThumbStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C130E9ADB0D9CC37F9CD5A66 /* NotificationThumbStoreTests.swift */; };
 		7699B88040F8A987B510C191 /* libPods-Daak-DaakTests.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 19F6CBCC0A4E27FBF8BF4A61 /* libPods-Daak-DaakTests.a */; };
 		81AB9BB82411601600AC10FF /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 81AB9BB72411601600AC10FF /* LaunchScreen.storyboard */; };
 		8B45E150F7190645D5D7E621 /* LiveActivityGate.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0A489A7F628C7B9513D776B /* LiveActivityGate.swift */; };
 		94B694B80D80D58D494D5970 /* LiveActivityGate.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0A489A7F628C7B9513D776B /* LiveActivityGate.swift */; };
 		A0F48549F2D947173C7D0475 /* DaakTransferAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = E45AD1527CB0016C140E95F0 /* DaakTransferAttributes.swift */; };
+		A60DAAED09C1227F75EE8648 /* DaakAppGroup.swift in Sources */ = {isa = PBXBuildFile; fileRef = F67DD3F377BCFA06B228F9E5 /* DaakAppGroup.swift */; };
+		B228421341E43CB4DEE08DEA /* DaakAppGroup.swift in Sources */ = {isa = PBXBuildFile; fileRef = F67DD3F377BCFA06B228F9E5 /* DaakAppGroup.swift */; };
+		C4065A4B648BEC6F53721A9D /* DaakNotificationContent.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = B6D408A691C5C1EEF6F58934 /* DaakNotificationContent.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		C6D9C687DDE47D37F90D85AC /* DaakLiveActivityFeed.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F58174566201CCE585E3B77 /* DaakLiveActivityFeed.swift */; };
 		C8DEA77604FB6F443DC0D047 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 13B07FB81A68108700A75B9A /* PrivacyInfo.xcprivacy */; };
 		CCA1153CC1B99C5EAE72BF05 /* DaakLiveActivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1E47980F41BCBA2A52F7013 /* DaakLiveActivity.swift */; };
@@ -36,6 +46,8 @@
 		DA0AB02A1A68108700A75B9A /* DaakBgLaunch.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA0AB02B1A68108700A75B9A /* DaakBgLaunch.swift */; };
 		DA0AB0301A68108700A75B9A /* daak_ffi.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA0AB0311A68108700A75B9A /* daak_ffi.swift */; };
 		DA0AB0351A68108700A75B9A /* DaakShareExtension.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = DA0AB00E1A68108700A75B9A /* DaakShareExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		EF49756A2BC0F163B5EF4538 /* NotificationThumbStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53B159243357662B0EE87A12 /* NotificationThumbStore.swift */; };
+		F4896BBA9674A820ABEEC998 /* DaakAppGroup.swift in Sources */ = {isa = PBXBuildFile; fileRef = F67DD3F377BCFA06B228F9E5 /* DaakAppGroup.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -45,6 +57,13 @@
 			proxyType = 1;
 			remoteGlobalIDString = 13B07F861A680F5B00A75B9A;
 			remoteInfo = Daak;
+		};
+		090E13D262CEBFDD50B6FA00 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 83CBB9F71A601CBA00E9B192 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 87E4E3EB677D6044855FE815;
+			remoteInfo = DaakNotificationContent;
 		};
 		8786B934E805181371855D3B /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
@@ -71,6 +90,7 @@
 			files = (
 				DA0AB0351A68108700A75B9A /* DaakShareExtension.appex in Embed App Extensions */,
 				1022DF95F54620ADEA0DBFB6 /* DaakLiveActivity.appex in Embed App Extensions */,
+				C4065A4B648BEC6F53721A9D /* DaakNotificationContent.appex in Embed App Extensions */,
 			);
 			name = "Embed App Extensions";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -93,14 +113,20 @@
 		3B4392A12AC88292D35C810B /* Pods-Daak.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-Daak.debug.xcconfig"; path = "Target Support Files/Pods-Daak/Pods-Daak.debug.xcconfig"; sourceTree = "<group>"; };
 		3CE69BF390E8F82CE0F14934 /* DaakLiveActivity.entitlements */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.entitlements; path = DaakLiveActivity.entitlements; sourceTree = "<group>"; };
 		5236C2EEC877A197BC818A02 /* DaakLiveActivity.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = DaakLiveActivity.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		53B159243357662B0EE87A12 /* NotificationThumbStore.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = NotificationThumbStore.swift; path = Daak/NotificationThumbStore.swift; sourceTree = "<group>"; };
 		5709B34CF0A7D63546082F79 /* Pods-Daak.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-Daak.release.xcconfig"; path = "Target Support Files/Pods-Daak/Pods-Daak.release.xcconfig"; sourceTree = "<group>"; };
 		5B7EB9410499542E8C5724F5 /* Pods-Daak-DaakTests.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-Daak-DaakTests.debug.xcconfig"; path = "Target Support Files/Pods-Daak-DaakTests/Pods-Daak-DaakTests.debug.xcconfig"; sourceTree = "<group>"; };
+		5D0CD955026C80B9C2432F3F /* NotificationViewController.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = NotificationViewController.swift; sourceTree = "<group>"; };
+		5DAEB010315DD0A0C007C674 /* DaakNotificationContent.entitlements */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.entitlements; path = DaakNotificationContent.entitlements; sourceTree = "<group>"; };
 		5DCACB8F33CDC322A6C60F78 /* libPods-Daak.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = "libPods-Daak.a"; sourceTree = BUILT_PRODUCTS_DIR; };
+		770CED6DEBE233D95850D343 /* Info.plist */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		81AB9BB72411601600AC10FF /* LaunchScreen.storyboard */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = file.storyboard; name = LaunchScreen.storyboard; path = Daak/LaunchScreen.storyboard; sourceTree = "<group>"; };
 		89C6BE57DB24E9ADA2F236DE /* Pods-Daak-DaakTests.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-Daak-DaakTests.release.xcconfig"; path = "Target Support Files/Pods-Daak-DaakTests/Pods-Daak-DaakTests.release.xcconfig"; sourceTree = "<group>"; };
 		8A841C5A5D842542455FC7DD /* Info.plist */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		A1E47980F41BCBA2A52F7013 /* DaakLiveActivity.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = DaakLiveActivity.swift; sourceTree = "<group>"; };
 		B47E918085E3EDB9FE20E222 /* LiveActivityGateTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = LiveActivityGateTests.swift; sourceTree = "<group>"; };
+		B6D408A691C5C1EEF6F58934 /* DaakNotificationContent.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = DaakNotificationContent.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		C130E9ADB0D9CC37F9CD5A66 /* NotificationThumbStoreTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = NotificationThumbStoreTests.swift; sourceTree = "<group>"; };
 		DA0AB0031A68108700A75B9A /* DaakModule.mm */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.objcpp; name = DaakModule.mm; path = DaakModule.mm; sourceTree = "<group>"; };
 		DA0AB0041A68108700A75B9A /* Daak.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Daak.swift; path = Daak.swift; sourceTree = "<group>"; };
 		DA0AB0051A68108700A75B9A /* Daak-Bridging-Header.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; name = "Daak-Bridging-Header.h"; path = "Daak/Daak-Bridging-Header.h"; sourceTree = "<group>"; };
@@ -117,10 +143,13 @@
 		DA0AB02B1A68108700A75B9A /* DaakBgLaunch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DaakBgLaunch.swift; path = Daak/DaakBgLaunch.swift; sourceTree = "<group>"; };
 		DA0AB0311A68108700A75B9A /* daak_ffi.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = daak_ffi.swift; path = build/generated/ffi/daak_ffi.swift; sourceTree = "<group>"; };
 		DA0AB0321A68108700A75B9A /* libdaak_ffi.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; name = libdaak_ffi.a; path = build/generated/ffi/lib/libdaak_ffi.a; sourceTree = "<group>"; };
+		E05F8B1163A90AF1F9E1D676 /* ThumbPathValidator.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ThumbPathValidator.swift; sourceTree = "<group>"; };
+		E1E79995F24C030C40C476B4 /* DaakNotificationContent.paid.entitlements */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.entitlements; path = DaakNotificationContent.paid.entitlements; sourceTree = "<group>"; };
 		E45AD1527CB0016C140E95F0 /* DaakTransferAttributes.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = DaakTransferAttributes.swift; sourceTree = "<group>"; };
 		ED297162215061F000B7C4FE /* JavaScriptCore.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = JavaScriptCore.framework; path = System/Library/Frameworks/JavaScriptCore.framework; sourceTree = SDKROOT; };
 		F0A489A7F628C7B9513D776B /* LiveActivityGate.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = LiveActivityGate.swift; path = Daak/LiveActivityGate.swift; sourceTree = "<group>"; };
 		F24DF9C112503C0BC6660E5A /* ActivityKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = ActivityKit.framework; path = System/Library/Frameworks/ActivityKit.framework; sourceTree = SDKROOT; };
+		F67DD3F377BCFA06B228F9E5 /* DaakAppGroup.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = DaakAppGroup.swift; path = Daak/DaakAppGroup.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -148,6 +177,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		853EFA8E3CA6B4698653A32D /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		DA0AB0161A68108700A75B9A /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
@@ -164,6 +200,7 @@
 				00E356F21AD99517003FC87E /* DaakTests.m */,
 				00E356F01AD99517003FC87E /* Supporting Files */,
 				B47E918085E3EDB9FE20E222 /* LiveActivityGateTests.swift */,
+				C130E9ADB0D9CC37F9CD5A66 /* NotificationThumbStoreTests.swift */,
 			);
 			path = DaakTests;
 			sourceTree = "<group>";
@@ -196,6 +233,8 @@
 				DA0AB02B1A68108700A75B9A /* DaakBgLaunch.swift */,
 				F0A489A7F628C7B9513D776B /* LiveActivityGate.swift */,
 				2F58174566201CCE585E3B77 /* DaakLiveActivityFeed.swift */,
+				F67DD3F377BCFA06B228F9E5 /* DaakAppGroup.swift */,
+				53B159243357662B0EE87A12 /* NotificationThumbStore.swift */,
 			);
 			name = Daak;
 			sourceTree = "<group>";
@@ -209,6 +248,19 @@
 				F24DF9C112503C0BC6660E5A /* ActivityKit.framework */,
 			);
 			name = Frameworks;
+			sourceTree = "<group>";
+		};
+		3880254C23801C401AF4945C /* DaakNotificationContent */ = {
+			isa = PBXGroup;
+			children = (
+				5D0CD955026C80B9C2432F3F /* NotificationViewController.swift */,
+				E05F8B1163A90AF1F9E1D676 /* ThumbPathValidator.swift */,
+				770CED6DEBE233D95850D343 /* Info.plist */,
+				5DAEB010315DD0A0C007C674 /* DaakNotificationContent.entitlements */,
+				E1E79995F24C030C40C476B4 /* DaakNotificationContent.paid.entitlements */,
+			);
+			name = DaakNotificationContent;
+			path = DaakNotificationContent;
 			sourceTree = "<group>";
 		};
 		832341AE1AAA6A7D00B99B32 /* Libraries */ = {
@@ -232,6 +284,7 @@
 				2D16E6871FA4F8E400B85C8A /* Frameworks */,
 				BBD78D7AC51CEA395F1C20DB /* Pods */,
 				B3574039B0B9EC357033C3F9 /* DaakLiveActivity */,
+				3880254C23801C401AF4945C /* DaakNotificationContent */,
 			);
 			indentWidth = 2;
 			sourceTree = "<group>";
@@ -245,6 +298,7 @@
 				00E356EE1AD99517003FC87E /* DaakTests.xctest */,
 				DA0AB00E1A68108700A75B9A /* DaakShareExtension.appex */,
 				5236C2EEC877A197BC818A02 /* DaakLiveActivity.appex */,
+				B6D408A691C5C1EEF6F58934 /* DaakNotificationContent.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -334,6 +388,7 @@
 			dependencies = (
 				DA0AB0121A68108700A75B9A /* PBXTargetDependency */,
 				CB249CB2EAB31C5653A97499 /* PBXTargetDependency */,
+				451268722D50DFAAA903D8E0 /* PBXTargetDependency */,
 			);
 			name = Daak;
 			productName = Daak;
@@ -355,6 +410,23 @@
 			name = DaakLiveActivity;
 			productName = DaakLiveActivity;
 			productReference = 5236C2EEC877A197BC818A02 /* DaakLiveActivity.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+		87E4E3EB677D6044855FE815 /* DaakNotificationContent */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 8868FEA39B915BC3F278A30C /* Build configuration list for PBXNativeTarget "DaakNotificationContent" */;
+			buildPhases = (
+				10BD20BCF5934560D73DAFF3 /* Sources */,
+				853EFA8E3CA6B4698653A32D /* Frameworks */,
+				56AA450830D5D35156C071FB /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = DaakNotificationContent;
+			productName = DaakNotificationContent;
+			productReference = B6D408A691C5C1EEF6F58934 /* DaakNotificationContent.appex */;
 			productType = "com.apple.product-type.app-extension";
 		};
 		DA0AB0101A68108700A75B9A /* DaakShareExtension */ = {
@@ -411,6 +483,7 @@
 				00E356ED1AD99517003FC87E /* DaakTests */,
 				DA0AB0101A68108700A75B9A /* DaakShareExtension */,
 				67CF9864B48438DAE0ED5AB7 /* DaakLiveActivity */,
+				87E4E3EB677D6044855FE815 /* DaakNotificationContent */,
 			);
 		};
 /* End PBXProject section */
@@ -434,6 +507,13 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		3973F06FDD818543B12A6C5B /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		56AA450830D5D35156C071FB /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -608,6 +688,20 @@
 				55A9C21AEF6B5738AC2647FA /* DaakTransferAttributes.swift in Sources */,
 				94B694B80D80D58D494D5970 /* LiveActivityGate.swift in Sources */,
 				0BA743CFE391DB3F53335A8A /* LiveActivityGateTests.swift in Sources */,
+				374B4C8579D5317D385C5624 /* DaakAppGroup.swift in Sources */,
+				54CBEB548472230BBE747525 /* ThumbPathValidator.swift in Sources */,
+				EF49756A2BC0F163B5EF4538 /* NotificationThumbStore.swift in Sources */,
+				752151413DCE1AD16484696B /* NotificationThumbStoreTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		10BD20BCF5934560D73DAFF3 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				4F634A90F7AAC1A1DA3CFEBD /* NotificationViewController.swift in Sources */,
+				2969D5033FA834CF5793499C /* ThumbPathValidator.swift in Sources */,
+				A60DAAED09C1227F75EE8648 /* DaakAppGroup.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -629,6 +723,9 @@
 				704FF04037BD60DE0CF6DD65 /* DaakTransferAttributes.swift in Sources */,
 				8B45E150F7190645D5D7E621 /* LiveActivityGate.swift in Sources */,
 				C6D9C687DDE47D37F90D85AC /* DaakLiveActivityFeed.swift in Sources */,
+				B228421341E43CB4DEE08DEA /* DaakAppGroup.swift in Sources */,
+				726516B58C534795CFFD2614 /* NotificationThumbStore.swift in Sources */,
+				6FF79C85A2D28153693C9D07 /* ThumbPathValidator.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -646,6 +743,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				DA0AB00A1A68108700A75B9A /* ShareViewController.swift in Sources */,
+				F4896BBA9674A820ABEEC998 /* DaakAppGroup.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -656,6 +754,12 @@
 			isa = PBXTargetDependency;
 			target = 13B07F861A680F5B00A75B9A /* Daak */;
 			targetProxy = 00E356F41AD99517003FC87E /* PBXContainerItemProxy */;
+		};
+		451268722D50DFAAA903D8E0 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			name = DaakNotificationContent;
+			target = 87E4E3EB677D6044855FE815 /* DaakNotificationContent */;
+			targetProxy = 090E13D262CEBFDD50B6FA00 /* PBXContainerItemProxy */;
 		};
 		CB249CB2EAB31C5653A97499 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
@@ -830,6 +934,31 @@
 			};
 			name = Release;
 		};
+		7A6CC6095F93F7F652FE0898 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = "$(DAAK_CONTENT_ENTITLEMENTS_$(DAAK_EMBED_PAID_TARGETS))";
+				"CODE_SIGN_INJECT_BASE_ENTITLEMENTS[sdk=iphonesimulator*]" = NO;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 7;
+				"ENTITLEMENTS_DESTINATION[sdk=iphonesimulator*]" = Signature;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = DaakNotificationContent/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 0.1.6;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.darshit.daak.NotificationContent;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
 		83CBBA201A601CBA00E9B192 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -863,6 +992,8 @@
 				COPY_PHASE_STRIP = NO;
 				DAAK_APP_ENTITLEMENTS_NO = Daak/Daak.entitlements;
 				DAAK_APP_ENTITLEMENTS_YES = Daak/Daak.paid.entitlements;
+				DAAK_CONTENT_ENTITLEMENTS_NO = DaakNotificationContent/DaakNotificationContent.entitlements;
+				DAAK_CONTENT_ENTITLEMENTS_YES = DaakNotificationContent/DaakNotificationContent.paid.entitlements;
 				DAAK_EMBED_PAID_TARGETS = NO;
 				DAAK_PAID_EXCLUDED_NO = "*.appex";
 				DAAK_PAID_EXCLUDED_YES = "";
@@ -951,6 +1082,8 @@
 				COPY_PHASE_STRIP = YES;
 				DAAK_APP_ENTITLEMENTS_NO = Daak/Daak.entitlements;
 				DAAK_APP_ENTITLEMENTS_YES = Daak/Daak.paid.entitlements;
+				DAAK_CONTENT_ENTITLEMENTS_NO = DaakNotificationContent/DaakNotificationContent.entitlements;
+				DAAK_CONTENT_ENTITLEMENTS_YES = DaakNotificationContent/DaakNotificationContent.paid.entitlements;
 				DAAK_EMBED_PAID_TARGETS = NO;
 				DAAK_PAID_EXCLUDED_NO = "*.appex";
 				DAAK_PAID_EXCLUDED_YES = "";
@@ -997,6 +1130,32 @@
 				VALIDATE_PRODUCT = YES;
 			};
 			name = Release;
+		};
+		D8FD14B743D5FEF68B7DBC40 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = "$(DAAK_CONTENT_ENTITLEMENTS_$(DAAK_EMBED_PAID_TARGETS))";
+				"CODE_SIGN_INJECT_BASE_ENTITLEMENTS[sdk=iphonesimulator*]" = NO;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 7;
+				"ENTITLEMENTS_DESTINATION[sdk=iphonesimulator*]" = Signature;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = DaakNotificationContent/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 0.1.6;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.darshit.daak.NotificationContent;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
 		};
 		DA0AB01B1A68108700A75B9A /* Debug */ = {
 			isa = XCBuildConfiguration;
@@ -1099,6 +1258,15 @@
 			buildConfigurations = (
 				83CBBA201A601CBA00E9B192 /* Debug */,
 				83CBBA211A601CBA00E9B192 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		8868FEA39B915BC3F278A30C /* Build configuration list for PBXNativeTarget "DaakNotificationContent" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				7A6CC6095F93F7F652FE0898 /* Release */,
+				D8FD14B743D5FEF68B7DBC40 /* Debug */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

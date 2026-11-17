@@ -32,9 +32,9 @@
 # Exit 1: the app breaks the rule, or an argument is not valid.
 set -euo pipefail
 
-# Each paid-team extension that the app embeds when the mode is on.
-# Task 13c adds the notification content extension.
-EXPECTED_APPEX=(DaakShareExtension.appex DaakLiveActivity.appex)
+# Each paid-team extension that the app embeds when the mode is on. In mode
+# off the app embeds none of them, and no other .appex.
+EXPECTED_APPEX=(DaakShareExtension.appex DaakLiveActivity.appex DaakNotificationContent.appex)
 
 fail() {
   echo "check-ipa-targets: FAIL: $*" >&2

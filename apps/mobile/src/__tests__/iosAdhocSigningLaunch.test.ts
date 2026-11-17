@@ -169,7 +169,7 @@ describe('the build configuration stops Xcode injecting the team prefix', () => 
 
   // EVERY buildSettings block in the file, with no filter on which target or
   // which level declares it. The blocks that declare CODE_SIGN_ENTITLEMENTS are
-  // only 6 of the 10. A condition added to a PBXProject level block or to the
+  // only 8 of the 12. A condition added to a PBXProject level block or to the
   // Daak target changes the resolved value for the app, and the
   // per-entitlements-path guard above never reads it. Measured on three copies,
   // one line of [arch=*] each, with -sdk iphoneos:
@@ -178,7 +178,7 @@ describe('the build configuration stops Xcode injecting the team prefix', () => 
   //   DaakTests target Debug   -> YES  <-- harmless, it is not this target
   //   Daak target Debug        -> NO   <-- wrong
   //
-  // The real project reads YES on the device SDK. So the guard covers all 10
+  // The real project reads YES on the device SDK. So the guard covers all 12
   // blocks, and the count is pinned so a restructure cannot silently shrink it.
   function allSettingsBlocks(): string[] {
     const out: string[] = [];
@@ -197,6 +197,7 @@ describe('the build configuration stops Xcode injecting the team prefix', () => 
     ['DAAK_APP_ENTITLEMENTS_'],
     ['DAAK_SHARE_ENTITLEMENTS_'],
     ['DaakLiveActivity/DaakLiveActivity.entitlements'],
+    ['DAAK_CONTENT_ENTITLEMENTS_'],
   ])('stops injecting the team prefix into %s in every configuration', (entitlementsPath) => {
     const blocks = configBlocksDeclaring(entitlementsPath);
     // Two configurations per target. Asserted so that deleting a whole
@@ -219,6 +220,7 @@ describe('the build configuration stops Xcode injecting the team prefix', () => 
     ['DAAK_APP_ENTITLEMENTS_'],
     ['DAAK_SHARE_ENTITLEMENTS_'],
     ['DaakLiveActivity/DaakLiveActivity.entitlements'],
+    ['DAAK_CONTENT_ENTITLEMENTS_'],
   ])('does not set the unscoped form on %s', (entitlementsPath) => {
     const blocks = configBlocksDeclaring(entitlementsPath);
     expect(blocks).toHaveLength(2);
@@ -238,6 +240,7 @@ describe('the build configuration stops Xcode injecting the team prefix', () => 
     ['DAAK_APP_ENTITLEMENTS_'],
     ['DAAK_SHARE_ENTITLEMENTS_'],
     ['DaakLiveActivity/DaakLiveActivity.entitlements'],
+    ['DAAK_CONTENT_ENTITLEMENTS_'],
   ])('does not set any other condition form on %s', (entitlementsPath) => {
     const blocks = configBlocksDeclaring(entitlementsPath);
     expect(blocks).toHaveLength(2);
@@ -246,13 +249,13 @@ describe('the build configuration stops Xcode injecting the team prefix', () => 
     }
   });
 
-  // The per-entitlements-path guard above covers 6 of the 10 buildSettings
+  // The per-entitlements-path guard above covers 8 of the 12 buildSettings
   // blocks. This one covers all of them, so a condition cannot be placed where
   // the entitlements path is absent. The count is asserted because a guard
   // that reads zero blocks passes vacuously.
   it('does not set any other condition form in any build settings block', () => {
     const blocks = allSettingsBlocks();
-    expect(blocks).toHaveLength(10);
+    expect(blocks).toHaveLength(12);
     const offenders = blocks.flatMap((block) => settingsOutsideSimulatorScope([block]));
     expect(offenders).toEqual([]);
   });

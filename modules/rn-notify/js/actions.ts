@@ -50,6 +50,21 @@ export interface DesktopNotification {
   title: string;
   body: string;
   actions: NotifyAction[];
+  /**
+   * Optional (Task 13c). A thumbnail from `makeThumbnail`: a path or a
+   * `file://` URL below `<caches>/thumbs`. macos/RNNotify.mm attaches a copy
+   * when the file passes its checks. No caller sets it today, so a banner has
+   * no thumbnail by default.
+   */
+  thumbnailPath?: string;
+}
+
+/**
+ * The notification with a thumbnail, or the same notification when `path` is
+ * absent or empty. A pure function, so the off default is testable.
+ */
+export function withThumbnail(notification: DesktopNotification, path?: string | null): DesktopNotification {
+  return path ? { ...notification, thumbnailPath: path } : notification;
 }
 
 /**

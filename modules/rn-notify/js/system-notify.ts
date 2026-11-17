@@ -8,7 +8,7 @@
 // mobile-reachable and a re-export is an EAGER require.
 import { NativeEventEmitter } from 'react-native';
 import NativeDaakSystemNotify from './NativeDaakSystemNotify';
-import { buildFailedNotification, buildNotification } from './actions';
+import { buildFailedNotification, buildNotification, withThumbnail } from './actions';
 import type { DesktopNotification, FailedSendNotice, InboxNotificationEntry, NotifyAction } from './actions';
 
 const EVENT = 'DaakSystemNotifyAction';
@@ -17,8 +17,14 @@ const EVENT = 'DaakSystemNotifyAction';
 // this module needs no "dependencies" entry -- read actions.ts. A real InboxEntry
 // (the engine's inbox.received payload) is assignable to it, so callers are
 // unaffected.
-export function notifyInbox(entry: InboxNotificationEntry): Promise<void> {
-  const notification: DesktopNotification = buildNotification(entry);
+//
+// `options.thumbnailPath` is optional (Task 13c). No caller passes it today: a
+// user setting for previews does not exist yet, and the default is off.
+export function notifyInbox(
+  entry: InboxNotificationEntry,
+  options?: { thumbnailPath?: string | null },
+): Promise<void> {
+  const notification: DesktopNotification = withThumbnail(buildNotification(entry), options?.thumbnailPath);
   return NativeDaakSystemNotify.notify(JSON.stringify(notification));
 }
 
@@ -49,5 +55,5 @@ export function onNotifyAction(
   return () => subscription.remove();
 }
 
-export { buildFailedNotification, buildNotification, inboxActions } from './actions';
+export { buildFailedNotification, buildNotification, inboxActions, withThumbnail } from './actions';
 export type { DesktopNotification, FailedSendNotice, InboxNotificationEntry, NotifyAction } from './actions';

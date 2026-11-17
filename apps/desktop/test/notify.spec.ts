@@ -284,3 +284,16 @@ describe('notifyInboxEntry failed send', () => {
     await flush();
   });
 });
+
+// Task 13c: the macOS banner can carry an optional thumbnail
+// (`notifyInbox(entry, { thumbnailPath })`). No user setting for previews
+// exists yet, so the desktop wiring passes NO thumbnail. The default is off.
+describe('the desktop banner has no thumbnail by default', () => {
+  it('calls notifyInbox with the entry only', async () => {
+    const { readFileSync } = await import('node:fs');
+    const { join } = await import('node:path');
+    const src = readFileSync(join(__dirname, '..', 'src', 'notify.ts'), 'utf8');
+    expect(src).toContain('post: (entry) => mod.notifyInbox(entry),');
+    expect(src).not.toContain('thumbnailPath');
+  });
+});

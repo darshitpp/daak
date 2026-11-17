@@ -58,6 +58,7 @@ const products = join(derivedData, 'Build', 'Products', 'Debug-iphonesimulator')
 const app = join(products, 'Daak.app');
 const appex = join(app, 'PlugIns', 'DaakShareExtension.appex');
 const widget = join(app, 'PlugIns', 'DaakLiveActivity.appex');
+const content = join(app, 'PlugIns', 'DaakNotificationContent.appex');
 
 const describeIfBuilt = existsSync(app) ? describe : describe.skip;
 
@@ -92,6 +93,10 @@ describeIfBuilt('iOS Debug simulator build carries the simulator App Group', () 
 
   it('does not embed the Live Activity widget', () => {
     expect(existsSync(widget)).toBe(false);
+  });
+
+  it('does not embed the notification content extension', () => {
+    expect(existsSync(content)).toBe(false);
   });
 });
 
@@ -131,6 +136,7 @@ describe('the build configuration asks Xcode to keep the entitlements', () => {
     ['DAAK_APP_ENTITLEMENTS_'],
     ['DAAK_SHARE_ENTITLEMENTS_'],
     ['DaakLiveActivity/DaakLiveActivity.entitlements'],
+    ['DAAK_CONTENT_ENTITLEMENTS_'],
   ])('sends %s to the signature in every configuration', (entitlementsPath) => {
     const blocks = configBlocksDeclaring(entitlementsPath);
     // Two configurations per target. Asserted so that deleting a whole
