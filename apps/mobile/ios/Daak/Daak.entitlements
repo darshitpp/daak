@@ -28,11 +28,12 @@
     The three Swift call sites fail soft on a nil container. The app still runs.
 
     To re-enable the three features on a DEVICE build:
-      1. restore this key in Daak.entitlements;
-      2. restore this key in DaakShareExtension.entitlements;
-      3. restore the DaakShareExtension.appex entry in the
-         "Embed App Extensions" build phase of Daak.xcodeproj/project.pbxproj;
-      4. pay for the Apple Developer Program, which grants the App Group.
+      1. pay for the Apple Developer Program, which grants the App Group;
+      2. build with DAAK_EMBED_PAID_TARGETS = YES. The setting selects
+         Daak.paid.entitlements and DaakShareExtension.paid.entitlements, and
+         it embeds DaakShareExtension.appex. With NO, EXCLUDED_SOURCE_FILE_NAMES
+         removes every .appex from the "Embed App Extensions" build phase.
+    apps/mobile/scripts/check-ipa-targets.sh checks the built app.
   -->
 </dict>
 </plist>

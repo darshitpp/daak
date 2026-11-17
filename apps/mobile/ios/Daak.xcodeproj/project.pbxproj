@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		DA0AB0351A68108700A75B9A /* DaakShareExtension.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = DA0AB00E1A68108700A75B9A /* DaakShareExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		00E356F31AD99517003FC87E /* DaakTests.m in Sources */ = {isa = PBXBuildFile; fileRef = 00E356F21AD99517003FC87E /* DaakTests.m */; };
 		0C80B921A6F3F58F76C31292 /* libPods-Daak.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 5DCACB8F33CDC322A6C60F78 /* libPods-Daak.a */; };
 		13B07FBC1A68108700A75B9A /* AppDelegate.mm in Sources */ = {isa = PBXBuildFile; fileRef = 13B07FB01A68108700A75B9A /* AppDelegate.mm */; };
@@ -51,6 +52,7 @@
 			dstPath = "";
 			dstSubfolderSpec = 13;
 			files = (
+				DA0AB0351A68108700A75B9A /* DaakShareExtension.appex in Embed App Extensions */,
 			);
 			name = "Embed App Extensions";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -465,8 +467,8 @@
 		};
 		DA0AB0341A68108700A75B9A /* Generate UniFFI bindings + Rust staticlib */ = {
 			isa = PBXShellScriptBuildPhase;
-			buildActionMask = 2147483647;
 			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
 			files = (
 			);
 			inputPaths = (
@@ -626,12 +628,13 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CLANG_ENABLE_MODULES = YES;
-				CODE_SIGN_ENTITLEMENTS = Daak/Daak.entitlements;
+				CODE_SIGN_ENTITLEMENTS = "$(DAAK_APP_ENTITLEMENTS_$(DAAK_EMBED_PAID_TARGETS))";
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = Daak/Daak.simulator.entitlements;
 				"CODE_SIGN_INJECT_BASE_ENTITLEMENTS[sdk=iphonesimulator*]" = NO;
 				CURRENT_PROJECT_VERSION = 7;
 				ENABLE_BITCODE = NO;
 				"ENTITLEMENTS_DESTINATION[sdk=iphonesimulator*]" = Signature;
+				EXCLUDED_SOURCE_FILE_NAMES = "$(DAAK_PAID_EXCLUDED_$(DAAK_EMBED_PAID_TARGETS))";
 				INFOPLIST_FILE = Daak/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -666,11 +669,12 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CLANG_ENABLE_MODULES = YES;
-				CODE_SIGN_ENTITLEMENTS = Daak/Daak.entitlements;
+				CODE_SIGN_ENTITLEMENTS = "$(DAAK_APP_ENTITLEMENTS_$(DAAK_EMBED_PAID_TARGETS))";
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = Daak/Daak.simulator.entitlements;
 				"CODE_SIGN_INJECT_BASE_ENTITLEMENTS[sdk=iphonesimulator*]" = NO;
 				CURRENT_PROJECT_VERSION = 7;
 				"ENTITLEMENTS_DESTINATION[sdk=iphonesimulator*]" = Signature;
+				EXCLUDED_SOURCE_FILE_NAMES = "$(DAAK_PAID_EXCLUDED_$(DAAK_EMBED_PAID_TARGETS))";
 				INFOPLIST_FILE = Daak/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -704,6 +708,13 @@
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ANALYZER_LOCALIZABILITY_NONLOCALIZED = YES;
+				DAAK_APP_ENTITLEMENTS_NO = Daak/Daak.entitlements;
+				DAAK_APP_ENTITLEMENTS_YES = Daak/Daak.paid.entitlements;
+				DAAK_EMBED_PAID_TARGETS = NO;
+				DAAK_PAID_EXCLUDED_NO = "*.appex";
+				DAAK_PAID_EXCLUDED_YES = "";
+				DAAK_SHARE_ENTITLEMENTS_NO = DaakShareExtension/DaakShareExtension.entitlements;
+				DAAK_SHARE_ENTITLEMENTS_YES = DaakShareExtension/DaakShareExtension.paid.entitlements;
 				CLANG_CXX_LANGUAGE_STANDARD = "c++20";
 				CLANG_CXX_LIBRARY = "libc++";
 				CLANG_ENABLE_MODULES = YES;
@@ -785,6 +796,13 @@
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ANALYZER_LOCALIZABILITY_NONLOCALIZED = YES;
+				DAAK_APP_ENTITLEMENTS_NO = Daak/Daak.entitlements;
+				DAAK_APP_ENTITLEMENTS_YES = Daak/Daak.paid.entitlements;
+				DAAK_EMBED_PAID_TARGETS = NO;
+				DAAK_PAID_EXCLUDED_NO = "*.appex";
+				DAAK_PAID_EXCLUDED_YES = "";
+				DAAK_SHARE_ENTITLEMENTS_NO = DaakShareExtension/DaakShareExtension.entitlements;
+				DAAK_SHARE_ENTITLEMENTS_YES = DaakShareExtension/DaakShareExtension.paid.entitlements;
 				CLANG_CXX_LANGUAGE_STANDARD = "c++20";
 				CLANG_CXX_LIBRARY = "libc++";
 				CLANG_ENABLE_MODULES = YES;
@@ -856,7 +874,7 @@
 		DA0AB01B1A68108700A75B9A /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				CODE_SIGN_ENTITLEMENTS = DaakShareExtension/DaakShareExtension.entitlements;
+				CODE_SIGN_ENTITLEMENTS = "$(DAAK_SHARE_ENTITLEMENTS_$(DAAK_EMBED_PAID_TARGETS))";
 				"CODE_SIGN_INJECT_BASE_ENTITLEMENTS[sdk=iphonesimulator*]" = NO;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 7;
@@ -881,7 +899,7 @@
 		DA0AB01C1A68108700A75B9A /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				CODE_SIGN_ENTITLEMENTS = DaakShareExtension/DaakShareExtension.entitlements;
+				CODE_SIGN_ENTITLEMENTS = "$(DAAK_SHARE_ENTITLEMENTS_$(DAAK_EMBED_PAID_TARGETS))";
 				"CODE_SIGN_INJECT_BASE_ENTITLEMENTS[sdk=iphonesimulator*]" = NO;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 7;

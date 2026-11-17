@@ -192,8 +192,10 @@ describe('the build configuration stops Xcode injecting the team prefix', () => 
   }
 
   it.each([
-    ['Daak/Daak.entitlements'],
-    ['DaakShareExtension/DaakShareExtension.entitlements'],
+    // CODE_SIGN_ENTITLEMENTS names a selector. DAAK_EMBED_PAID_TARGETS picks
+    // the file: see iosAppGroupAbsent.test.ts.
+    ['DAAK_APP_ENTITLEMENTS_'],
+    ['DAAK_SHARE_ENTITLEMENTS_'],
   ])('stops injecting the team prefix into %s in every configuration', (entitlementsPath) => {
     const blocks = configBlocksDeclaring(entitlementsPath);
     // Two configurations per target. Asserted so that deleting a whole
@@ -211,8 +213,10 @@ describe('the build configuration stops Xcode injecting the team prefix', () => 
   // this compares the setting NAME instead: settingsIn returns the name alone,
   // so the unscoped form appears in the array as the bare name.
   it.each([
-    ['Daak/Daak.entitlements'],
-    ['DaakShareExtension/DaakShareExtension.entitlements'],
+    // CODE_SIGN_ENTITLEMENTS names a selector. DAAK_EMBED_PAID_TARGETS picks
+    // the file: see iosAppGroupAbsent.test.ts.
+    ['DAAK_APP_ENTITLEMENTS_'],
+    ['DAAK_SHARE_ENTITLEMENTS_'],
   ])('does not set the unscoped form on %s', (entitlementsPath) => {
     const blocks = configBlocksDeclaring(entitlementsPath);
     expect(blocks).toHaveLength(2);
@@ -227,8 +231,10 @@ describe('the build configuration stops Xcode injecting the team prefix', () => 
   // is not [sdk=iphonesimulator*] is another, so the guard rejects every other
   // form instead of only the bare name.
   it.each([
-    ['Daak/Daak.entitlements'],
-    ['DaakShareExtension/DaakShareExtension.entitlements'],
+    // CODE_SIGN_ENTITLEMENTS names a selector. DAAK_EMBED_PAID_TARGETS picks
+    // the file: see iosAppGroupAbsent.test.ts.
+    ['DAAK_APP_ENTITLEMENTS_'],
+    ['DAAK_SHARE_ENTITLEMENTS_'],
   ])('does not set any other condition form on %s', (entitlementsPath) => {
     const blocks = configBlocksDeclaring(entitlementsPath);
     expect(blocks).toHaveLength(2);

@@ -2,7 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <!-- ponytail: no App Group. A free Apple team grants none. See the comment
-       in Daak/Daak.entitlements for the re-enable step. -->
+  <!-- ponytail: no App Group. A free Apple team grants none. The build uses
+       this file when DAAK_EMBED_PAID_TARGETS = NO. With YES it uses
+       DaakShareExtension.paid.entitlements. See Daak/Daak.entitlements. -->
 </dict>
 </plist>

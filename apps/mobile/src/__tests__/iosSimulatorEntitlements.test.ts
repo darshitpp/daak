@@ -121,8 +121,10 @@ describe('the build configuration asks Xcode to keep the entitlements', () => {
   }
 
   it.each([
-    ['Daak/Daak.entitlements'],
-    ['DaakShareExtension/DaakShareExtension.entitlements'],
+    // CODE_SIGN_ENTITLEMENTS names a selector. DAAK_EMBED_PAID_TARGETS picks
+    // the file: see iosAppGroupAbsent.test.ts.
+    ['DAAK_APP_ENTITLEMENTS_'],
+    ['DAAK_SHARE_ENTITLEMENTS_'],
   ])('sends %s to the signature in every configuration', (entitlementsPath) => {
     const blocks = configBlocksDeclaring(entitlementsPath);
     // Two configurations per target. Asserted so that deleting a whole
