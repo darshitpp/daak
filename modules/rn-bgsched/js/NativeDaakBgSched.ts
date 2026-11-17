@@ -25,13 +25,15 @@ export interface Spec extends TurboModule {
    */
   scheduleProcessing(earliestSeconds: number): Promise<void>;
   /**
-   * Android only: raise a low-importance dataSync foreground service so a long
-   * transfer is not killed. A no-op resolve on iOS, which has no equivalent.
+   * Android: raise a low-importance dataSync foreground service so a long
+   * transfer is not killed. iOS: start the transfer Live Activity, or change
+   * its title.
    */
   startForegroundSync(label: string): Promise<void>;
   /**
-   * Android only: the progress of one transfer for the notification. The
-   * native side passes at most one update each second. A no-op on iOS.
+   * The progress of one transfer. Android: the notification. iOS: the Live
+   * Activity, with no name. The native side passes at most one update each
+   * second.
    */
   updateForegroundSync(
     transferId: string,

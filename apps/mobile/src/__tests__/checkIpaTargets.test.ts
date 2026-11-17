@@ -104,8 +104,20 @@ describeOnMac('check-ipa-targets.sh', () => {
     expect(r.out).toContain('PlugIns/DaakShareExtension.appex is missing');
   });
 
-  it('passes in on mode when the share extension is embedded', () => {
-    expect(run(app({ appex: ['DaakShareExtension.appex'] }), 'on').code).toBe(0);
+  it('fails in on mode when the Live Activity widget is missing', () => {
+    const r = run(app({ appex: ['DaakShareExtension.appex'] }), 'on');
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('PlugIns/DaakLiveActivity.appex is missing');
+  });
+
+  it('fails in off mode when the app embeds the Live Activity widget', () => {
+    const r = run(app({ appex: ['DaakLiveActivity.appex'] }), 'off', file('e9.plist', plist('')));
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('PlugIns/DaakLiveActivity.appex');
+  });
+
+  it('passes in on mode when the share extension and the Live Activity widget are embedded', () => {
+    expect(run(app({ appex: ['DaakShareExtension.appex', 'DaakLiveActivity.appex'] }), 'on').code).toBe(0);
   });
 
   it('fails on a mode that is not off or on', () => {

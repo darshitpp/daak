@@ -1,0 +1,137 @@
+import XCTest
+
+/// The fake ActivityKit. It records each call, so a test runs with no
+/// ActivityKit request and no widget extension.
+@available(iOS 16.2, *)
+private final class FakeStarter: ActivityStarter {
+  typealias State = DaakTransferAttributes.ContentState
+
+  var endAllCount = 0
+  var requests: [(DaakTransferAttributes.Direction, State)] = []
+  var updates: [State] = []
+  var ends: [State] = []
+  var failRequest = false
+  struct NoExtension: Error {}
+
+  func endAll() { endAllCount += 1 }
+
+  func request(direction: DaakTransferAttributes.Direction, state: State) throws {
+    if failRequest { throw NoExtension() }
+    requests.append((direction, state))
+  }
+
+  func update(_ state: State) { updates.append(state) }
+
+  func end(_ state: State) { ends.append(state) }
+}
+
+@available(iOS 16.2, *)
+final class LiveActivityGateTests: XCTestCase {
+  private var clock: TimeInterval = 1_000
+  private var starter: FakeStarter!
+
+  override func setUp() {
+    super.setUp()
+    clock = 1_000
+    starter = FakeStarter()
+  }
+
+  private func gate(enabled: Bool = true) -> LiveActivityGate {
+    LiveActivityGate(starter: starter, areActivitiesEnabled: { enabled }, now: { [unowned self] in self.clock })
+  }
+
+  // "start is a no-op when activities are disabled"
+  func test_start_is_a_no_op_when_activities_are_disabled() {
+    let g = gate(enabled: false)
+    g.start(title: "Sending")
+    g.update(transferId: "t1", bytesDone: 10, bytesTotal: 100)
+    g.end()
+    XCTAssertEqual(starter.requests.count, 0)
+    XCTAssertEqual(starter.endAllCount, 0)
+    XCTAssertEqual(starter.updates.count, 0)
+    XCTAssertEqual(starter.ends.count, 0)
+  }
+
+  // "update is throttled to once a second"
+  func test_update_is_throttled_to_once_a_second() {
+    let g = gate()
+    g.start(title: "Receiving")
+    g.update(transferId: "t1", bytesDone: 10, bytesTotal: 100)
+    clock += 0.5
+    g.update(transferId: "t1", bytesDone: 20, bytesTotal: 100)
+    clock += 0.4
+    g.update(transferId: "t1", bytesDone: 30, bytesTotal: 100)
+    XCTAssertEqual(starter.updates.map(\.percent), [10])
+    clock += 0.1
+    g.update(transferId: "t1", bytesDone: 40, bytesTotal: 100)
+    XCTAssertEqual(starter.updates.map(\.percent), [10, 40])
+    XCTAssertEqual(starter.updates.last?.receiving, true)
+    XCTAssertEqual(starter.updates.last?.sending, false)
+  }
+
+  // "end ends the activity and a second end is a no-op"
+  func test_end_ends_the_activity_and_a_second_end_is_a_no_op() {
+    let g = gate()
+    g.start(title: "Sending")
+    g.update(transferId: "t1", bytesDone: 50, bytesTotal: 100)
+    g.end()
+    XCTAssertEqual(starter.ends.count, 1)
+    XCTAssertEqual(starter.ends.first?.percent, 50)
+    g.end()
+    XCTAssertEqual(starter.ends.count, 1)
+    // After the end, an update does nothing.
+    clock += 5
+    g.update(transferId: "t1", bytesDone: 60, bytesTotal: 100)
+    XCTAssertEqual(starter.updates.count, 1)
+  }
+
+  // "at most one activity at a time"
+  func test_at_most_one_activity_at_a_time() {
+    let g = gate()
+    g.start(title: "Sending")
+    g.start(title: "Sending and receiving")
+    XCTAssertEqual(starter.requests.count, 1)
+    // A stale activity from an earlier launch ends before the request.
+    XCTAssertEqual(starter.endAllCount, 1)
+    // The second start changes the title of the same activity.
+    XCTAssertEqual(starter.updates.last?.title, "Sending and receiving")
+    XCTAssertEqual(starter.updates.last?.sending, true)
+    XCTAssertEqual(starter.updates.last?.receiving, true)
+    g.end()
+    g.start(title: "Receiving")
+    XCTAssertEqual(starter.requests.count, 2)
+    XCTAssertEqual(starter.requests.last?.0, .receiving)
+  }
+
+  // "names are never passed to the activity"
+  func test_names_are_never_passed_to_the_activity() {
+    let g = gate()
+    g.start(title: "Sending")
+    g.update(transferId: "t1", bytesDone: 1, bytesTotal: 4)
+    clock += 1
+    g.update(transferId: "t2", bytesDone: 1, bytesTotal: 4)
+    guard let state = starter.updates.last else { return XCTFail("no update reached the activity") }
+    // The content state has exactly these fields, and none is a name.
+    XCTAssertEqual(Mirror(reflecting: state).children.map(\.label),
+                   ["percent", "fileCount", "sending", "receiving", "title"])
+    XCTAssertEqual(Mirror(reflecting: DaakTransferAttributes(direction: .sending)).children.map(\.label),
+                   ["direction"])
+    XCTAssertEqual(state.title, "Sending")
+    XCTAssertEqual(state.fileCount, 2)
+    XCTAssertEqual(state.percent, 25)
+    // The transfer id is not a name either. It does not reach the state.
+    XCTAssertFalse(String(describing: state).contains("t1"))
+  }
+
+  // In a build with no widget extension, the request throws. The gate stays
+  // off and does not crash.
+  func test_a_failed_request_leaves_the_gate_off() {
+    starter.failRequest = true
+    let g = gate()
+    g.start(title: "Sending")
+    g.update(transferId: "t1", bytesDone: 1, bytesTotal: 2)
+    g.end()
+    XCTAssertEqual(starter.updates.count, 0)
+    XCTAssertEqual(starter.ends.count, 0)
+  }
+}

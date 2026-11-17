@@ -33,8 +33,8 @@
 set -euo pipefail
 
 # Each paid-team extension that the app embeds when the mode is on.
-# Tasks 13b and 13c add the widget and the notification content extension.
-EXPECTED_APPEX=(DaakShareExtension.appex)
+# Task 13c adds the notification content extension.
+EXPECTED_APPEX=(DaakShareExtension.appex DaakLiveActivity.appex)
 
 fail() {
   echo "check-ipa-targets: FAIL: $*" >&2

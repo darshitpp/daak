@@ -28,6 +28,7 @@ const uncommented = (p: string) => stripXmlComments(read(p));
 
 const app = 'apps/mobile/ios/Daak/Daak.entitlements';
 const appex = 'apps/mobile/ios/DaakShareExtension/DaakShareExtension.entitlements';
+const widget = 'apps/mobile/ios/DaakLiveActivity/DaakLiveActivity.entitlements';
 const sim = 'apps/mobile/ios/Daak/Daak.simulator.entitlements';
 const pbxproj = 'apps/mobile/ios/Daak.xcodeproj/project.pbxproj';
 
@@ -39,6 +40,7 @@ describe('the shipped iOS entitlements request no App Group', () => {
   it.each([
     [app],
     [appex],
+    [widget],
   ])('holds no application-groups key and no group string in %s', (path) => {
     const xml = uncommented(path);
     expect(xml).not.toMatch(/<key>com\.apple\.security\.application-groups<\/key>/);

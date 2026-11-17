@@ -72,25 +72,41 @@ class DaakBgSched: RCTEventEmitter {
     resolve(nil)
   }
 
-  /// iOS has no foreground-service equivalent, and a BGTask already runs under
-  /// a time budget the OS enforces. An explicit resolve is the honest answer.
+  /// The transfer Live Activity. iOS has no foreground service. The three
+  /// ForegroundSync calls feed the Live Activity instead. This pod cannot
+  /// import the app target, so it posts this name, and
+  /// apps/mobile/ios/Daak/DaakLiveActivityFeed.swift observes it.
+  /// The same string is in that file.
+  private static let liveActivity = Notification.Name("dev.darshit.daak.liveActivity")
+
+  private static func post(_ info: [String: Any]) {
+    NotificationCenter.default.post(name: liveActivity, object: nil, userInfo: info)
+  }
+
+  /// Starts the Live Activity, or changes its title. `label` is a title of
+  /// `titleFor`. The app has no foreground service, so nothing else happens.
   @objc func startForegroundSync(_ label: String,
                                 resolve: @escaping RCTPromiseResolveBlock,
                                 reject: @escaping RCTPromiseRejectBlock) {
+    DaakBgSched.post(["op": "start", "title": label])
     resolve(nil)
   }
 
-  /// Android only: the progress line of the transfer notification. iOS has
-  /// no foreground service, so the call does nothing.
+  /// The progress of the Live Activity. PRIVACY: the lock screen default shows
+  /// no name, so the two name arguments stop here. They are not posted.
   @objc func updateForegroundSync(_ transferId: String,
                                   deviceName: String,
                                   fileName: String,
                                   bytesDone: Double,
                                   bytesTotal: Double) {
+    DaakBgSched.post(["op": "update", "transferId": transferId,
+                      "bytesDone": bytesDone, "bytesTotal": bytesTotal])
   }
 
+  /// Ends the Live Activity.
   @objc func stopForegroundSync(_ resolve: @escaping RCTPromiseResolveBlock,
                                reject: @escaping RCTPromiseRejectBlock) {
+    DaakBgSched.post(["op": "stop"])
     resolve(nil)
   }
 

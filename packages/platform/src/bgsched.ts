@@ -31,8 +31,9 @@ export async function initBackgroundSync(): Promise<void> {
 
 /**
  * Android: hold the process up with a low-importance dataSync notification
- * while a transfer is in flight, so a long send is not killed mid-file. A
- * no-op on iOS, which has no equivalent.
+ * while a transfer is in flight, so a long send is not killed mid-file. iOS
+ * has no equivalent. On iOS the call starts the transfer Live Activity, or
+ * changes its title (apps/mobile/ios/Daak/DaakLiveActivityFeed.swift).
  *
  * This is NOT a send. Nothing here reaches the transport or the crypto: the
  * engine's outbox owns every Daak-to-Daak transfer, and this only keeps the
@@ -45,7 +46,8 @@ export function startTransferForeground(label: string): Promise<void> {
 /**
  * Android: the progress line of the transfer notification. The native side
  * passes at most one update each second and ignores the call when no
- * foreground service runs. A no-op on iOS.
+ * foreground service runs. On iOS it feeds the Live Activity. The native side
+ * drops `deviceName` and `fileName` there: the lock screen shows no name.
  */
 export function updateTransferForeground(
   transferId: string,

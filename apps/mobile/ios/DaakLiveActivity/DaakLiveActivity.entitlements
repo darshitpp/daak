@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!-- ponytail: no App Group and no other entitlement. The Live Activity
+       needs none: DaakTransferAttributes.swift is compiled into the app and
+       into this extension, so no shared container is necessary. There is no
+       .paid.entitlements file for this target. -->
+</dict>
+</plist>
