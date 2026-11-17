@@ -31,6 +31,8 @@ interface Extra {
   text?: Text | null;
   /** The name of the sender, for the line of a batched share. */
   deviceName?: string;
+  /** The notification thumbnail (Task 3). The first one of a share stays. */
+  thumbnailPath?: string | null;
 }
 interface Open {
   m: number;
@@ -40,6 +42,7 @@ interface Open {
   peer: string;
   entry: InboxEntry;
   deviceName?: string;
+  thumbnailPath?: string | null;
   /** True after the sound played. Then no new timer starts. */
   sounded: boolean;
   timer?: ReturnType<typeof setTimeout>;
@@ -82,7 +85,12 @@ async function postShare(key: string, s: Open, wantSound: boolean, now: number):
     }
   }
   try {
-    await notifyReceived({ ...s.entry, savedPaths: s.paths }, line(s.count, s.deviceName), { key, silent, thread: key });
+    await notifyReceived({ ...s.entry, savedPaths: s.paths }, line(s.count, s.deviceName), {
+      key,
+      silent,
+      thread: key,
+      ...(s.thumbnailPath ? { thumbnailPath: s.thumbnailPath } : {}),
+    });
   } catch {
     // The facade logs a failed post. A lost banner must not break the pipeline.
   }
@@ -97,7 +105,8 @@ export async function onReceived(
   const tag = parseTag(entry);
   if (!tag) {
     try {
-      await notifyReceived(entry, extra.text);
+      if (extra.thumbnailPath) await notifyReceived(entry, extra.text, { thumbnailPath: extra.thumbnailPath });
+      else await notifyReceived(entry, extra.text);
     } catch {
       // See postShare.
     }
@@ -145,6 +154,7 @@ export async function onReceived(
   }
   s.entry = entry;
   s.deviceName = extra.deviceName ?? s.deviceName;
+  s.thumbnailPath ??= extra.thumbnailPath;
   clearTimeout(s.timer);
   s.timer = undefined;
   if (s.ks.size >= s.m) {

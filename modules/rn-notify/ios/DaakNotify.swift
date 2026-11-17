@@ -168,6 +168,13 @@ final class DaakNotify: RCTEventEmitter {
       // userInfo must be property-list shaped, so the JSON travels as a String
       // and is handed back to JS unchanged.
       content.userInfo = ["payload": payloadJson]
+      // Task 3: the thumbnail for the content extension. The app target
+      // (NotificationThumbStore) observes this name and copies the file to
+      // the App Group. It runs on this thread, before the request is added.
+      if let thumb = DaakNotify.thumbnailPath(payloadJson) {
+        NotificationCenter.default.post(
+          name: DaakNotify.notificationThumb, object: nil, userInfo: ["id": id, "path": thumb])
+      }
       let request = UNNotificationRequest(identifier: id, content: content, trigger: nil)
       center.add(request) { error in
         if let error { reject("E_NOTIFY", error.localizedDescription, error) }
@@ -242,6 +249,19 @@ final class DaakNotify: RCTEventEmitter {
     let json = DaakNotifyActionFile.peek()
     if !json.isEmpty && !keeping(json) { DaakNotifyActionFile.clear() }
     return json
+  }
+
+  /// The same string is in apps/mobile/ios/Daak/NotificationThumbStore.swift.
+  private static let notificationThumb = Notification.Name("dev.darshit.daak.notificationThumb")
+
+  /// The `thumbnailPath` string of the payload JSON, or nil. The store checks
+  /// the path again.
+  private static func thumbnailPath(_ json: String) -> String? {
+    guard let data = json.data(using: .utf8),
+          let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+          let path = object["thumbnailPath"] as? String, !path.isEmpty
+    else { return nil }
+    return path
   }
 
   private static func parse(_ json: String) -> [String: String]? {

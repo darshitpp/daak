@@ -39,6 +39,21 @@ object ThumbPath {
     return if (inside) canonical else null
   }
 
+  private val CACHE_NAME = Regex("^[0-9a-f]{32}\\.jpg$")
+
+  /**
+   * The file that discardThumbnail deletes, or null. `path` (a path or a
+   * `file://` URL) must name a cache name (`cacheName`) directly in `thumbsDir`
+   * after canonicalization. Task 3.
+   */
+  fun discardTarget(path: String, thumbsDir: File): File? {
+    val given = File(path.removePrefix("file://"))
+    if (!given.isAbsolute || !CACHE_NAME.matches(given.name)) return null
+    val parent = given.parentFile?.canonicalFile ?: return null
+    if (parent != thumbsDir.canonicalFile) return null
+    return File(parent, given.name)
+  }
+
   /**
    * The cache file name: the first 32 hex digits of SHA-256 over the canonical
    * path, the size, and the mtime. The name never holds the peer file name.

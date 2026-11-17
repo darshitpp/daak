@@ -32,35 +32,73 @@ final class NotificationThumbStoreTests: XCTestCase {
   }
 
   override func tearDownWithError() throws {
-    NotificationThumbStore.enabled = false
     try? FileManager.default.removeItem(at: root)
   }
 
+  private let id = "share:0a1b2c3d:abcdef"
   private var source: String { thumbs.appendingPathComponent("0123456789abcdef0123456789abcdef.jpg").path }
   private var contentDir: URL { container.appendingPathComponent(DaakAppGroup.notificationContentDir) }
   private var json: URL { contentDir.appendingPathComponent(DaakAppGroup.thumbName) }
+  private var copy: URL { contentDir.appendingPathComponent(NotificationThumbFile.copyName(for: id)) }
 
-  func test_the_store_is_off_by_default() {
-    XCTAssertFalse(NotificationThumbStore.enabled)
-    let wrote = NotificationThumbStore.write(
-      thumbPath: source, title: "Daak", container: container, thumbsDir: thumbs)
-    XCTAssertFalse(wrote)
-    XCTAssertFalse(FileManager.default.fileExists(atPath: contentDir.path))
+  private func write(_ path: String? = nil, id: String? = nil, title: String = "Daak") -> Bool {
+    NotificationThumbStore.write(
+      thumbPath: path ?? source, notificationId: id ?? self.id, title: title,
+      container: container, thumbsDir: thumbs)
   }
 
-  func test_write_does_nothing_when_the_App_Group_is_unavailable() {
-    NotificationThumbStore.enabled = true
+  // Task 3: always on. No setting exists.
+  func test_the_store_writes_thumb_json_when_the_App_Group_exists() throws {
+    XCTAssertTrue(write())
+    XCTAssertTrue(FileManager.default.fileExists(atPath: json.path))
+    XCTAssertEqual(try Data(contentsOf: copy).count, 1024)
+  }
+
+  func test_does_nothing_and_does_not_crash_when_the_App_Group_is_missing() {
     let wrote = NotificationThumbStore.write(
-      thumbPath: source, title: "Daak", container: nil, thumbsDir: thumbs)
+      thumbPath: source, notificationId: id, title: "Daak", container: nil, thumbsDir: thumbs)
     XCTAssertFalse(wrote)
+    NotificationThumbStore.clear(container: nil)
+    NotificationThumbStore.sweep(container: nil)
+    XCTAssertFalse(NotificationThumbStore.handle(
+      ["id": id, "path": source], container: nil, thumbsDir: thumbs))
+  }
+
+  // The lock rule (Task 3 ruling): completeUnlessOpen. A locked device cannot
+  // open the files, so the extension shows no picture on a locked screen.
+  func test_the_files_have_a_protection_that_a_locked_device_cannot_read() throws {
+    XCTAssertTrue(write())
+    XCTAssertTrue(NotificationThumbStore.writeOptions.contains(.completeFileProtectionUnlessOpen))
+    // The simulator reports no protection class (measured: nil), so the
+    // attribute check runs on a device only.
+    #if !targetEnvironment(simulator)
+    for url in [json, copy] {
+      let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
+      XCTAssertEqual(attrs[.protectionKey] as? FileProtectionType, .completeUnlessOpen, url.lastPathComponent)
+    }
+    #endif
+  }
+
+  func test_the_extension_shows_the_picture_only_for_its_own_notification() throws {
+    XCTAssertTrue(write())
+    let file = try XCTUnwrap(NotificationThumbFile.decode(Data(contentsOf: json)))
+    XCTAssertEqual(NotificationThumbFile.picturePath(file.path, for: id), file.path)
+    XCTAssertNil(NotificationThumbFile.picturePath(file.path, for: "another"))
+    // The copy name holds no part of the id.
+    XCTAssertFalse(file.path.contains("share"))
+    XCTAssertNotNil(file.path.range(of: "^[0-9a-f]{32}\\.jpg$", options: .regularExpression))
+  }
+
+  func test_a_second_notification_replaces_the_copy_of_the_first() throws {
+    XCTAssertTrue(write())
+    XCTAssertTrue(write(id: "p2"))
+    let left = try FileManager.default.contentsOfDirectory(atPath: contentDir.path).sorted()
+    XCTAssertEqual(left, [NotificationThumbFile.copyName(for: "p2"), DaakAppGroup.thumbName].sorted())
   }
 
   func test_the_written_json_holds_only_a_path_and_a_title() throws {
-    NotificationThumbStore.enabled = true
     // A file name as the title must not reach the App Group.
-    XCTAssertTrue(NotificationThumbStore.write(
-      thumbPath: source, title: "IMG_1234.jpg from Alice's iPhone",
-      container: container, thumbsDir: thumbs))
+    XCTAssertTrue(write(title: "IMG_1234.jpg from Alice's iPhone"))
     let object = try JSONSerialization.jsonObject(with: Data(contentsOf: json))
     guard let dict = object as? [String: String] else { return XCTFail("thumb.json is not a string map") }
     XCTAssertEqual(dict.keys.sorted(), ["path", "title"])
@@ -72,31 +110,43 @@ final class NotificationThumbStoreTests: XCTestCase {
     XCTAssertNotNil(ThumbPathValidator(dir: contentDir).resolve(path))
 
     // A generic title passes unchanged. A file URL source is accepted.
-    XCTAssertTrue(NotificationThumbStore.write(
-      thumbPath: URL(fileURLWithPath: source).absoluteString, title: "Received",
-      container: container, thumbsDir: thumbs))
+    XCTAssertTrue(write(URL(fileURLWithPath: source).absoluteString, title: "Received"))
     let again = try JSONSerialization.jsonObject(with: Data(contentsOf: json)) as? [String: String]
     XCTAssertEqual(again?["title"], "Received")
   }
 
   func test_write_refuses_a_source_outside_the_thumbs_dir() throws {
-    NotificationThumbStore.enabled = true
     let outside = root.appendingPathComponent("other/photo.jpg")
     try writeBytes(1024, to: outside)
-    XCTAssertFalse(NotificationThumbStore.write(
-      thumbPath: outside.path, title: "Daak", container: container, thumbsDir: thumbs))
+    XCTAssertFalse(write(outside.path))
     XCTAssertFalse(FileManager.default.fileExists(atPath: json.path))
   }
 
   func test_clear_removes_the_file() throws {
-    NotificationThumbStore.enabled = true
-    XCTAssertTrue(NotificationThumbStore.write(
-      thumbPath: source, title: "Daak", container: container, thumbsDir: thumbs))
+    XCTAssertTrue(write())
     XCTAssertTrue(FileManager.default.fileExists(atPath: json.path))
     NotificationThumbStore.clear(container: container)
     XCTAssertFalse(FileManager.default.fileExists(atPath: json.path))
     let left = (try? FileManager.default.contentsOfDirectory(atPath: contentDir.path)) ?? []
     XCTAssertEqual(left, [])
+  }
+
+  func test_the_startup_sweep_deletes_a_thumbnail_older_than_1_day() throws {
+    XCTAssertTrue(write())
+    NotificationThumbStore.sweep(now: Date().addingTimeInterval(23 * 60 * 60), container: container)
+    XCTAssertTrue(FileManager.default.fileExists(atPath: json.path))
+    NotificationThumbStore.sweep(now: Date().addingTimeInterval(25 * 60 * 60), container: container)
+    XCTAssertFalse(FileManager.default.fileExists(atPath: json.path))
+    XCTAssertFalse(FileManager.default.fileExists(atPath: copy.path))
+  }
+
+  func test_a_post_from_the_notify_module_writes_the_store() {
+    XCTAssertEqual(NotificationThumbStore.notificationName.rawValue, "dev.darshit.daak.notificationThumb")
+    XCTAssertTrue(NotificationThumbStore.handle(["id": id, "path": source], container: container, thumbsDir: thumbs))
+    XCTAssertTrue(FileManager.default.fileExists(atPath: copy.path))
+    // A post with no path or no id writes nothing.
+    XCTAssertFalse(NotificationThumbStore.handle(["id": id], container: container, thumbsDir: thumbs))
+    XCTAssertFalse(NotificationThumbStore.handle(["path": source], container: container, thumbsDir: thumbs))
   }
 }
 

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// Resolves a RELATIVE path inside one directory, or gives nil.
@@ -52,6 +53,21 @@ enum NotificationThumbFile {
 
   static func genericTitle(_ title: String) -> String {
     genericTitles.contains(title) ? title : defaultTitle
+  }
+
+  /// The name of the copy for one notification: the first 32 hex digits of
+  /// SHA-256 over the notification id, then `.jpg`. The name holds no part of
+  /// the id. Task 3.
+  static func copyName(for id: String) -> String {
+    let digest = SHA256.hash(data: Data(id.utf8))
+    return String(digest.map { String(format: "%02x", $0) }.joined().prefix(32)) + ".jpg"
+  }
+
+  /// `path` when it is the copy of the notification `id`, else nil. A later
+  /// notification replaces the copy, so an older one shows no picture and
+  /// never the picture of another notification.
+  static func picturePath(_ path: String, for id: String) -> String? {
+    path == copyName(for: id) ? path : nil
   }
 
   static func encode(path: String, title: String) -> Data? {

@@ -93,8 +93,12 @@ export async function initNotifications(known?: boolean): Promise<boolean> {
 export async function notifyReceived(
   entry: InboxEntry,
   text?: { title: string; body: string } | null,
-  /** `thread` groups the posts of one share on iOS. */
-  options?: { key?: string; silent?: boolean; thread?: string },
+  /**
+   * `thread` groups the posts of one share on iOS. `thumbnailPath` is a file
+   * in `<caches>/thumbs` (`notificationThumb`). It goes in the payload, and
+   * the iOS module copies it to the App Group for the content extension.
+   */
+  options?: { key?: string; silent?: boolean; thread?: string; thumbnailPath?: string | null },
 ): Promise<void> {
   // `loadNotifyPrefs` never rejects. A pref that is off posts nothing, which
   // costs a banner and never a transfer (R36). The OS permission is a second,
@@ -108,7 +112,7 @@ export async function notifyReceived(
     text?.title ?? 'Daak',
     text?.body ?? safeName(entry.summary),
     DAK_RECEIVED_CATEGORY,
-    JSON.stringify(entry),
+    JSON.stringify(options?.thumbnailPath ? { ...entry, thumbnailPath: options.thumbnailPath } : entry),
     options?.silent ?? false,
     options?.thread ?? '',
   ).catch(() => {

@@ -37,6 +37,8 @@ import { createTransferTitle } from '@daak/platform/src/notifyTitle';
 import { createTransferProgress, fileCount, type TransferNames } from '@daak/platform/src/notifyProgress';
 import { isLibraryPath } from '@daak/ui';
 import { onReceived } from './shareNotifier';
+// A deep import, so a test can give the thumbnail without the native decode.
+import { notificationThumb } from '@daak/platform/src/thumbnail';
 import { libraryOf, photosHost } from './photosHost';
 
 // Final review A2: `Engine::cancel` sends no event, so the transfer
@@ -231,6 +233,11 @@ export function startEngineOnce(): Promise<void> {
  * settles, if the delay is ever felt.
  */
 async function notifyAfterRelocate(engine: DaakEngine, entry: InboxEntry): Promise<void> {
+  // Task 3: the thumbnail of a received photo or video, for the iOS content
+  // extension. Always on. It is made BEFORE the move: a file moved to Photos
+  // is outside the makeThumbnail roots. It never throws, and the native decode
+  // ends within 5 s. Android decodes savedPaths in the native post itself.
+  const thumbnailPath = Platform.OS === 'ios' ? await notificationThumb(engine, entry) : null;
   // The event entry holds the folder roots from before the move. An old
   // engine sends no roots, so its files are loose.
   const moved = await relocateReceivedFiles(engine, {
@@ -247,6 +254,7 @@ async function notifyAfterRelocate(engine: DaakEngine, entry: InboxEntry): Promi
     text,
     // Only a tagged entry shows the name, so only it pays for the lookup.
     deviceName: entry.share ? await senderName(engine, entry.peerDeviceId) : undefined,
+    thumbnailPath,
   });
 }
 

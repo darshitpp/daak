@@ -1155,6 +1155,15 @@ extension DaakShare {
                            reject: @escaping RCTPromiseRejectBlock) {
     DaakThumb.make(path) { resolve($0 ?? NSNull()) }
   }
+
+  /// Deletes one thumbnail of a notification whose transfer is gone (Task 3).
+  /// DaakThumb.discard holds the rules. It always resolves null.
+  @objc func discardThumbnail(_ path: String,
+                              resolve: @escaping RCTPromiseResolveBlock,
+                              reject: @escaping RCTPromiseRejectBlock) {
+    DaakThumb.discard(path)
+    resolve(NSNull())
+  }
 }
 
 /// The rules of makeThumbnail. Android has the same rules in ThumbPath.kt, and
@@ -1247,6 +1256,30 @@ enum DaakThumb {
     case .video:
       decodePoster(file, job: job) { image in done(image.flatMap { write($0, to: out) }) }
     }
+  }
+
+  /// Deletes `<caches>/thumbs/<name>` when `path` (a path or a `file://` URL)
+  /// names a cache name (`cacheName`) directly in that dir. Any other path does
+  /// nothing.
+  static func discard(_ path: String) {
+    let url = path.hasPrefix("file://") ? URL(string: path) : URL(fileURLWithPath: path)
+    guard let url, url.isFileURL else { return }
+    let name = url.lastPathComponent
+    guard name.range(of: "^[0-9a-f]{32}\\.jpg$", options: .regularExpression) != nil else { return }
+    let fm = FileManager.default
+    let dir = fm.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+      .appendingPathComponent("thumbs", isDirectory: true)
+    guard let root = realPath(dir.path),
+          realPath(url.deletingLastPathComponent().path) == root
+    else { return }
+    try? fm.removeItem(at: dir.appendingPathComponent(name))
+  }
+
+  /// realpath(3) of an existing path, or nil.
+  private static func realPath(_ path: String) -> String? {
+    guard let buf = realpath(path, nil) else { return nil }
+    defer { free(buf) }
+    return String(cString: buf)
   }
 
   /// The roots that makeThumbnail reads: the receive store (its `staging` dir is

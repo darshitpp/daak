@@ -54,6 +54,11 @@ jest.mock('@daak/platform', () => {
   };
 });
 
+// Task 3: the notification thumbnail. The real reader needs the engine and a
+// native decode, so the test gives the answer.
+jest.mock('@daak/platform/src/thumbnail', () => ({ notificationThumb: jest.fn(async () => null) }));
+const thumbModule = jest.mocked(require('@daak/platform/src/thumbnail'));
+
 const platform = jest.mocked(require('@daak/platform'));
 const { engine } = require('../bootstrap') as { engine: DaakEngine };
 const on = jest.spyOn(engine, 'on');
@@ -100,6 +105,46 @@ describe('startEngine notifications', () => {
     await Promise.resolve();
     // A loose entry has no folder text (Task 12), so the second argument is null.
     expect(platform.notifyReceived).toHaveBeenCalledWith(entry, null);
+  });
+
+  // Task 3: always on. iOS copies the thumbnail to the App Group for the
+  // content extension. It is made BEFORE the move: after a move to Photos the
+  // file is outside the makeThumbnail roots.
+  it('an iOS banner carries the thumbnail of a received photo, made before the move', async () => {
+    const order: string[] = [];
+    thumbModule.notificationThumb.mockImplementationOnce(async () => {
+      order.push('thumb');
+      return 'file:///c/thumbs/0123456789abcdef0123456789abcdef.jpg';
+    });
+    platform.relocateReceivedFiles.mockImplementationOnce(async () => {
+      order.push('move');
+      return undefined;
+    });
+    on.mockReturnValue(jest.fn());
+    await startEngine();
+    on.mock.calls[0][0]({ type: 'inbox.received', payload: entry });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(thumbModule.notificationThumb).toHaveBeenCalledWith(engine, entry);
+    expect(order).toEqual(['thumb', 'move']);
+    expect(platform.notifyReceived).toHaveBeenCalledWith(entry, null, {
+      thumbnailPath: 'file:///c/thumbs/0123456789abcdef0123456789abcdef.jpg',
+    });
+  });
+
+  it('Android makes no JS thumbnail: the native module decodes savedPaths', async () => {
+    const { Platform } = require('react-native');
+    const os = Platform.OS;
+    Platform.OS = 'android';
+    try {
+      on.mockReturnValue(jest.fn());
+      await startEngine();
+      on.mock.calls[0][0]({ type: 'inbox.received', payload: entry });
+      await new Promise((r) => setTimeout(r, 0));
+      expect(thumbModule.notificationThumb).not.toHaveBeenCalled();
+      expect(platform.notifyReceived).toHaveBeenCalledWith(entry, null);
+    } finally {
+      Platform.OS = os;
+    }
   });
 
   it('ignores every other engine event', async () => {

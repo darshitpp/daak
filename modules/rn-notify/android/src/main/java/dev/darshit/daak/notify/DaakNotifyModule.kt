@@ -257,11 +257,15 @@ class DaakNotifyModule(private val ctx: ReactApplicationContext) : NativeDaakNot
     }
     val channel = channelFor(category)
     ensureChannel(channel)
+    // A preview of the first image the entry saved, when there is one.
+    // Best-effort: a banner must never fail the receive. The public version
+    // gets no picture (NotifyPicture).
+    val picture = NotifyPicture.forPrivate(thumbnailOf(payloadJson))
     val notification = NotificationCompat.Builder(ctx, channel)
         .setSmallIcon(android.R.drawable.stat_sys_download_done)
         .setContentTitle(title)
         .setContentText(body)
-        .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+        .setStyle(pictureStyle(picture, body))
         .setAutoCancel(true)
         // A silent post makes no sound. Do NOT set the only-alert-once flag here:
         // it would mute the sound of the last update of the same notification.
@@ -290,11 +294,11 @@ class DaakNotifyModule(private val ctx: ReactApplicationContext) : NativeDaakNot
                 .setSmallIcon(android.R.drawable.stat_sys_download_done)
                 .setContentTitle("Daak")
                 .setContentText(if (channel == CH_FAILED_V2) "A send failed" else "New items received")
+                // forPublic gives no picture. The lock screen shows no thumbnail.
+                .apply { NotifyPicture.forPublic<Bitmap>().largeIcon?.let { setLargeIcon(it) } }
                 .build())
         .apply {
-          // A preview thumbnail for the first image the entry saved, when there
-          // is one. Best-effort: a banner must never fail the receive.
-          thumbnailOf(payloadJson)?.let { setLargeIcon(it) }
+          picture.largeIcon?.let { setLargeIcon(it) }
           // Task 7: an Open button for a receive of ONE saved file. The engine
           // lists only `done` items in savedPaths (engine.rs, saved_paths), so
           // the state is `done`. DaakOpenActivity checks the state and the
@@ -362,6 +366,19 @@ class DaakNotifyModule(private val ctx: ReactApplicationContext) : NativeDaakNot
       addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
     return PendingIntent.getActivity(ctx, (id + ":" + ACTION_OPEN).hashCode(), intent, IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+  }
+
+  /**
+   * The expanded style. A thumbnail gives BigPictureStyle with the large icon
+   * hidden, so the expanded view shows one picture. No thumbnail keeps the text.
+   */
+  private fun pictureStyle(picture: NotifyPicture.Plan<Bitmap>, body: String): NotificationCompat.Style {
+    val big = picture.bigPicture ?: return NotificationCompat.BigTextStyle().bigText(body)
+    // Not `.apply { }`: Style has its own `apply` method, so the scope function
+    // does not resolve.
+    val style = NotificationCompat.BigPictureStyle().bigPicture(big).setSummaryText(body)
+    if (picture.hideLargeIconWhenExpanded) style.bigLargeIcon(null as Bitmap?)
+    return style
   }
 
   /** The one saved file path of a received entry, or null. A content:// URI is not a file. */

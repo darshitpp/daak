@@ -180,6 +180,22 @@ static NSString *DaakThumbWrite(CGImageRef image, NSURL *out) {
   return ok ? out.absoluteString : nil;
 }
 
+// Deletes `<caches>/thumbs/<name>` when `raw` (a path or a file:// URL) names a
+// cache name directly in that dir (Task 3). Any other path does nothing.
+static void DaakThumbDiscard(NSString *raw) {
+  NSString *path = [raw hasPrefix:@"file://"] ? [NSURL URLWithString:raw].path : raw;
+  if (path.length == 0 || ![path hasPrefix:@"/"]) return;
+  NSString *name = path.lastPathComponent;
+  if ([name rangeOfString:@"^[0-9a-f]{32}\\.jpg$" options:NSRegularExpressionSearch].location == NSNotFound) return;
+  NSFileManager *fm = NSFileManager.defaultManager;
+  NSURL *caches = [fm URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject;
+  NSURL *dir = [caches URLByAppendingPathComponent:@"thumbs" isDirectory:YES];
+  NSString *root = DaakRealPath(dir.path);
+  NSString *parent = DaakRealPath(path.stringByDeletingLastPathComponent);
+  if (root == nil || parent == nil || ![root isEqualToString:parent]) return;
+  [fm removeItemAtURL:[dir URLByAppendingPathComponent:name] error:nil];
+}
+
 // Calls `done` exactly once, when the decode really ends.
 static void DaakThumbRender(NSString *path, DaakThumbJob *job, void (^done)(NSString *_Nullable)) {
   NSFileManager *fm = NSFileManager.defaultManager;
@@ -537,6 +553,13 @@ RCT_EXPORT_METHOD(makeThumbnail : (NSString *)path resolve : (RCTPromiseResolveB
       });
     }
   });
+}
+
+// Deletes one thumbnail of a notification whose transfer is gone (Task 3).
+// DaakThumbDiscard holds the rules. It always resolves null.
+RCT_EXPORT_METHOD(discardThumbnail : (NSString *)path resolve : (RCTPromiseResolveBlock)resolve reject : (RCTPromiseRejectBlock)reject) {
+  DaakThumbDiscard(path);
+  resolve([NSNull null]);
 }
 
 @end

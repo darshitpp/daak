@@ -130,3 +130,44 @@ describe('native makeThumbnail', () => {
     expect(kotlinModule).not.toMatch(/setDataSource\(file\.path\)/);
   });
 });
+
+// Task 3. A pin test: the notification thumbnail must not widen the roots.
+describe('the makeThumbnail roots are unchanged', () => {
+  it('iOS reads only daak/downloads and daak-send', () => {
+    const roots = body(swift, 'private static func roots()');
+    expect(roots.match(/appendingPathComponent\("[^"]+"/g)).toEqual([
+      'appendingPathComponent("daak/downloads"',
+      'appendingPathComponent("daak-send"',
+    ]);
+  });
+
+  it('macOS reads only daak/downloads', () => {
+    const macos = body(mac, 'static NSString *DaakThumbResolve(');
+    expect(macos.match(/URLByAppendingPathComponent:@"[^"]+"/g)).toEqual(['URLByAppendingPathComponent:@"daak/downloads"']);
+  });
+
+  it('Android reads only daak/downloads and daak-send', () => {
+    expect(kotlinModule).toContain('val roots = listOf(File(ctx.filesDir, "daak/downloads"), File(ctx.cacheDir, "daak-send"))');
+    expect(kotlinModule.match(/val roots = /g)).toHaveLength(1);
+  });
+});
+
+// Task 3: a notification thumbnail of a transfer that is gone is deleted.
+describe('native discardThumbnail', () => {
+  it('iOS and macOS export it', () => {
+    expect(read('ios/DaakShare.mm')).toMatch(/RCT_EXTERN_METHOD\(discardThumbnail:\(NSString \*\)path/);
+    expect(mac).toMatch(/RCT_EXPORT_METHOD\(discardThumbnail : \(NSString \*\)path/);
+  });
+
+  it('deletes only a cache name directly in <caches>/thumbs', () => {
+    const ios = body(swift, 'static func discard(');
+    expect(ios).toContain('^[0-9a-f]{32}\\\\.jpg$');
+    expect(ios).toMatch(/realpath|realPath/);
+    expect(ios).toContain('removeItem(at: dir.appendingPathComponent(name))');
+
+    const macos = body(mac, 'static void DaakThumbDiscard(');
+    expect(macos).toContain('^[0-9a-f]{32}\\\\.jpg$');
+    expect(macos).toContain('DaakRealPath(');
+    expect(macos).toContain('removeItemAtURL:[dir URLByAppendingPathComponent:name]');
+  });
+});

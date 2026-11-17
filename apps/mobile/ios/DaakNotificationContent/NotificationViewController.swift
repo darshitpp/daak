@@ -7,9 +7,11 @@ import UserNotificationsUI
 /// the user long-presses or pulls the notification. The lock screen keeps the
 /// generic text of the app.
 ///
-/// It shows a thumbnail ONLY when the app wrote one to the App Group
-/// (`NotificationThumbStore`, off by default). Any failure shows the generic
-/// title and no image. The view never reads a file name or a device name.
+/// It shows a thumbnail ONLY when the app wrote one to the App Group for THIS
+/// notification (`NotificationThumbStore`, always on). The app writes the
+/// files with the protection `completeUnlessOpen`, so a locked device cannot
+/// read them and shows no picture. Any failure shows the generic title and no
+/// image. The view never reads a file name or a device name.
 final class NotificationViewController: UIViewController, UNNotificationContentExtension {
   private let titleLabel = UILabel()
   private let imageView = UIImageView()
@@ -36,7 +38,7 @@ final class NotificationViewController: UIViewController, UNNotificationContentE
   }
 
   func didReceive(_ notification: UNNotification) {
-    let shown = NotificationThumbLoader.load()
+    let shown = NotificationThumbLoader.load(for: notification.request.identifier)
     titleLabel.text = shown?.title ?? NotificationThumbFile.defaultTitle
     imageView.image = shown?.image
     imageView.isHidden = shown?.image == nil
@@ -52,9 +54,10 @@ enum NotificationThumbLoader {
   static let maxSide = 256
   private static let imageTypes: Set<String> = ["public.jpeg", "public.png"]
 
-  /// nil when the App Group or `thumb.json` is not there. `image` is nil when
-  /// the thumbnail fails a check.
-  static func load() -> (title: String, image: UIImage?)? {
+  /// nil when the App Group or `thumb.json` is not there, or when the device
+  /// is locked (the file protection refuses the read). `image` is nil when the
+  /// thumbnail fails a check or belongs to another notification.
+  static func load(for id: String) -> (title: String, image: UIImage?)? {
     guard let container = DaakAppGroup.containerURL() else { return nil }
     let dir = container.appendingPathComponent(DaakAppGroup.notificationContentDir, isDirectory: true)
     let validator = ThumbPathValidator(dir: dir)
@@ -63,7 +66,8 @@ enum NotificationThumbLoader {
           let data = try? Data(contentsOf: json),
           let file = NotificationThumbFile.decode(data)
     else { return nil }
-    let image = validator.resolve(file.path).flatMap(decode)
+    let image = NotificationThumbFile.picturePath(file.path, for: id)
+      .flatMap(validator.resolve).flatMap(decode)
     return (file.title, image.map { UIImage(cgImage: $0) })
   }
 

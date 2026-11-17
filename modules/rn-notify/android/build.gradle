@@ -9,7 +9,14 @@ apply plugin: 'org.jetbrains.kotlin.android'
 // Without this, NativeDaakNotifySpec is never generated and this module cannot compile.
 apply plugin: 'com.facebook.react'
 
-repositories { google(); mavenCentral() }
+repositories {
+  google()
+  mavenCentral()
+  // The offline unit test build reads JUnit from the local Maven cache. The
+  // filter keeps every other dependency on google() and mavenCentral().
+  // The same setup as modules/rn-bgsched (Task 6 changes both).
+  mavenLocal { content { includeGroup 'junit'; includeGroup 'org.hamcrest' } }
+}
 
 android {
   namespace 'dev.darshit.daak.notify'
@@ -20,4 +27,5 @@ android {
 dependencies {
   implementation 'com.facebook.react:react-android'
   implementation 'androidx.core:core-ktx:1.13.1'
+  testImplementation 'junit:junit:4.13.2'
 }

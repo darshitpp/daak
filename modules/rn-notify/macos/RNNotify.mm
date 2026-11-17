@@ -9,8 +9,8 @@ static NSString *const DaakCategory = @"daak.inbox";
 
 // MARK: - Thumbnail attachment (Task 13c)
 //
-// The payload key `thumbnailPath` is OPTIONAL. No JS caller passes it today, so
-// a banner has no thumbnail by default. Rules (the plan "Security rules"):
+// The payload key `thumbnailPath` is OPTIONAL. apps/desktop/src/notify.ts sets
+// it for a received photo or video (Task 3). Rules (the plan "Security rules"):
 // - the path (or file:// URL) is absolute and is not a symlink (lstat);
 // - after realpath it is a regular file below <caches>/thumbs, the cache dir
 //   of makeThumbnail in modules/rn-share/macos/RNShare.mm;
@@ -58,6 +58,26 @@ static UNNotificationAttachment *DaakNotifyThumbAttachment(NSString *raw) {
   }
   if (attachment == nil) [fm removeItemAtURL:copy error:nil];
   return attachment;
+}
+
+// Task 3: a copy that no attachment took stays in <tmp>/daak-notify. The module
+// start deletes each copy in that dir older than 1 day. Only that dir.
+static const NSTimeInterval kNotifyThumbMaxAge = 24 * 60 * 60;
+
+static void DaakNotifySweepCopies(void) {
+  NSFileManager *fm = NSFileManager.defaultManager;
+  NSURL *dir = [[NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES]
+      URLByAppendingPathComponent:@"daak-notify" isDirectory:YES];
+  NSDate *limit = [NSDate dateWithTimeIntervalSinceNow:-kNotifyThumbMaxAge];
+  NSArray<NSURL *> *files = [fm contentsOfDirectoryAtURL:dir
+                              includingPropertiesForKeys:@[ NSURLContentModificationDateKey ]
+                                                 options:0
+                                                   error:nil];
+  for (NSURL *file in files) {
+    NSDate *mtime = nil;
+    [file getResourceValue:&mtime forKey:NSURLContentModificationDateKey error:nil];
+    if (mtime != nil && [mtime compare:limit] == NSOrderedAscending) [fm removeItemAtURL:file error:nil];
+  }
 }
 
 // What the centre delegate needs from whoever is listening. A protocol rather
@@ -258,6 +278,13 @@ RCT_EXPORT_MODULE(DaakSystemNotify)
 
 - (instancetype)init {
   if (self = [super init]) {
+    // Task 3: cleanup at the module start. It reads the disk, so not on main.
+    static dispatch_once_t swept;
+    dispatch_once(&swept, ^{
+      dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        DaakNotifySweepCopies();
+      });
+    });
     [[UNUserNotificationCenter currentNotificationCenter]
         requestAuthorizationWithOptions:(UNAuthorizationOptionAlert | UNAuthorizationOptionSound)
                       completionHandler:^(BOOL granted, NSError *error) {

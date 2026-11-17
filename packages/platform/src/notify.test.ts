@@ -71,6 +71,15 @@ describe('notifyReceived', () => {
   });
 
   // D1: iOS groups the notifications of one share by the thread identifier.
+  it('notifyReceived puts options.thumbnailPath in the payload, and no key without it', async () => {
+    await notifyReceived(entry, null, { thumbnailPath: 'file:///c/thumbs/0123456789abcdef0123456789abcdef.jpg' });
+    expect(JSON.parse(native.post.mock.calls[0]?.[4] as string).thumbnailPath).toBe(
+      'file:///c/thumbs/0123456789abcdef0123456789abcdef.jpg',
+    );
+    await notifyReceived(entry, null, { thumbnailPath: null });
+    expect(JSON.parse(native.post.mock.calls[1]?.[4] as string)).not.toHaveProperty('thumbnailPath');
+  });
+
   it('notifyReceived passes options.thread as the seventh argument', async () => {
     await notifyReceived(entry, null, { key: 'share:abc', silent: true, thread: 'share:abc' });
     expect(native.post.mock.calls[0]?.[6]).toBe('share:abc');

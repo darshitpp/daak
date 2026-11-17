@@ -135,9 +135,24 @@ describe('the App Group holds only a thumbnail path and a generic title', () => 
     expect(vc).not.toMatch(/UIImage\(contentsOfFile|UIImage\(data/);
   });
 
-  it('keeps the store off by default, with no caller in the app', () => {
-    expect(code(store)).toMatch(/static var enabled = false\b/);
-    const callers = ['apps/mobile/ios/Daak/AppDelegate.mm', 'apps/mobile/ios/Daak/DaakNotificationDelegate.swift'];
-    for (const p of callers) expect(read(p)).not.toContain('NotificationThumbStore');
+  // Task 3: always on. No setting exists.
+  it('is always on: the notify module posts the thumbnail and the app writes it', () => {
+    expect(code(store)).not.toMatch(/\benabled\b/);
+    const name = 'dev.darshit.daak.notificationThumb';
+    expect(code(read('modules/rn-notify/ios/DaakNotify.swift'))).toContain(`"${name}"`);
+    expect(code(store)).toContain(`"${name}"`);
+    expect(code(read('apps/mobile/ios/Daak/DaakNotificationDelegate.swift'))).toContain('NotificationThumbStore.install()');
+  });
+
+  // The lock rule (a ruling of Task 3): the copy and thumb.json use the file
+  // protection `completeUnlessOpen`. A locked device cannot open them, so the
+  // extension shows no picture on a locked screen.
+  it('writes with a file protection that a locked device cannot read', () => {
+    expect(code(store)).toContain('.completeFileProtectionUnlessOpen');
+  });
+
+  it('the extension shows the picture only for its own notification', () => {
+    expect(code(viewController)).toContain('NotificationThumbLoader.load(for: notification.request.identifier)');
+    expect(code(validator)).toContain('static func copyName(for id: String) -> String');
   });
 });

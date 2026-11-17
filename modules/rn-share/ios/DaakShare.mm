@@ -14,6 +14,8 @@ RCT_EXTERN_METHOD(releaseMedia:(NSString *)tokensJson
                   resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject)
 RCT_EXTERN_METHOD(makeThumbnail:(NSString *)path
                   resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(discardThumbnail:(NSString *)path
+                  resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject)
 RCT_EXTERN_METHOD(albumAccess:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject)
 RCT_EXTERN_METHOD(requestAlbumAccess:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject)
 RCT_EXTERN_METHOD(listAlbums:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject)

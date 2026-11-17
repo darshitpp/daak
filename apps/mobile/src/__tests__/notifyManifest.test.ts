@@ -56,7 +56,12 @@ describe('rn-notify Android library build', () => {
   it('uses the notify namespace, minSdk 26 and a repositories block', () => {
     expect(gradle).toMatch(/namespace 'dev\.darshit\.daak\.notify'/);
     expect(gradle).toMatch(/minSdkVersion 26/);
-    expect(gradle).toMatch(/^repositories \{ google\(\); mavenCentral\(\) \}/m);
+    expect(gradle).toMatch(/^repositories \{\s*google\(\)\s*mavenCentral\(\)/m);
+  });
+
+  // Task 3: NotifyPictureTest runs under JUnit, with the rn-bgsched setup.
+  it('has the JUnit test dependency', () => {
+    expect(gradle).toContain("testImplementation 'junit:junit:4.13.2'");
   });
 });
 
@@ -414,12 +419,26 @@ describe('the received banner shows an image thumbnail', () => {
     '../../../../modules/rn-notify/android/src/main/java/dev/darshit/daak/notify/DaakNotifyModule.kt',
   );
 
-  it('sets a large icon from the first image the entry saved', () => {
+  // Task 3: the collapsed row shows the large icon. The expanded view shows a
+  // BigPictureStyle of the same bitmap with the large icon hidden: one picture.
+  // NotifyPictureTest (JUnit) tests the decision.
+  it('sets a large icon and a big picture from the first image the entry saved', () => {
     const post = module.slice(
       module.indexOf('override fun post('),
       module.indexOf('override fun cancel('),
     );
-    expect(post).toContain('thumbnailOf(payloadJson)?.let { setLargeIcon(it) }');
+    expect(post).toContain('val picture = NotifyPicture.forPrivate(thumbnailOf(payloadJson))');
+    expect(post).toContain('picture.largeIcon?.let { setLargeIcon(it) }');
+    expect(post).toContain('.setStyle(pictureStyle(picture, body))');
+    expect(module).toContain('NotificationCompat.BigPictureStyle().bigPicture(big)');
+    expect(module).toContain('style.bigLargeIcon(null as Bitmap?)');
+  });
+
+  it('gives the public version no picture', () => {
+    const pub = module.slice(module.indexOf('.setPublicVersion('), module.indexOf('.build())', module.indexOf('.setPublicVersion(')));
+    expect(pub).toContain('NotifyPicture.forPublic<Bitmap>()');
+    expect(pub).not.toContain('thumbnailOf');
+    expect(pub).not.toContain('BigPictureStyle');
   });
 
   // A modern phone photo decoded at full size is tens of megabytes, and this

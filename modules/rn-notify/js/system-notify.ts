@@ -18,8 +18,8 @@ const EVENT = 'DaakSystemNotifyAction';
 // (the engine's inbox.received payload) is assignable to it, so callers are
 // unaffected.
 //
-// `options.thumbnailPath` is optional (Task 13c). No caller passes it today: a
-// user setting for previews does not exist yet, and the default is off.
+// `options.thumbnailPath` is optional (Task 13c). apps/desktop/src/notify.ts
+// passes the thumbnail of a received photo or video (Task 3). It is always on.
 export function notifyInbox(
   entry: InboxNotificationEntry,
   options?: { thumbnailPath?: string | null },

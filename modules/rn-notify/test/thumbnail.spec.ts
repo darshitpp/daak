@@ -67,3 +67,18 @@ describe('macOS attachment rules in RNNotify.mm', () => {
     expect(mm).not.toMatch(/attachmentWithIdentifier:[^\n]*URL:[^\n]*target/);
   });
 });
+
+// Task 3: a failed attachment can leave its copy in <tmp>/daak-notify. The
+// module start deletes each copy older than 1 day.
+describe('macOS startup sweep of notification copies', () => {
+  const mm = strip(readFileSync(join(__dirname, '..', 'macos', 'RNNotify.mm'), 'utf8'));
+
+  it('deletes copies older than 1 day in daak-notify only', () => {
+    expect(mm).toContain('static const NSTimeInterval kNotifyThumbMaxAge = 24 * 60 * 60;');
+    expect(mm).toMatch(/static void DaakNotifySweepCopies\(void\) \{[\s\S]*?@"daak-notify"[\s\S]*?kNotifyThumbMaxAge[\s\S]*?removeItemAtURL/);
+  });
+
+  it('runs once at module start, off the main thread', () => {
+    expect(mm).toMatch(/- \(instancetype\)init \{[\s\S]*?dispatch_async\(dispatch_get_global_queue\(QOS_CLASS_UTILITY, 0\), \^\{\s*DaakNotifySweepCopies\(\);/);
+  });
+});

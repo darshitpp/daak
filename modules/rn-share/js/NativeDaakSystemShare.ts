@@ -39,6 +39,12 @@ export interface Spec extends TurboModule {
    * failure. Never rejects.
    */
   makeThumbnail(path: string): Promise<string | null>;
+  /**
+   * Deletes one thumbnail that makeThumbnail made: a cache name directly in
+   * `<caches>/thumbs`. Any other path does nothing. Never rejects. Optional:
+   * an old native build has no method (Task 3).
+   */
+  discardThumbnail?(path: string): Promise<void>;
   addListener(eventName: string): void;
   removeListeners(count: number): void;
 }
