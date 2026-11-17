@@ -30,7 +30,18 @@ const SAFE_INTERPOLATION = [
 
 // Allowed exception: this line sends the message of a FolderPickError.
 // The gate checks every FolderPickError message, so that message has no path.
-const ALLOWED_LINES = new Set(['promise.reject(e.code, e.message)']);
+//
+// Allowed exception: these two macOS lines (DaakMediaReject) format a message.
+// NO_SPACE holds a byte count (a number). E_LOAD holds the NSError domain (a
+// framework constant, for example NSCocoaErrorDomain) and the error code (a
+// number). Neither value holds a path, a file name, or an error object. The
+// JavaScript side accepts only the pattern ^E_LOAD:[A-Za-z][A-Za-z0-9_.]*:-?\d+$.
+// The set holds these exact lines only. Any change to them fails the gate.
+const ALLOWED_LINES = new Set([
+  'promise.reject(e.code, e.message)',
+  'reject(@"NO_SPACE", [NSString stringWithFormat:@"NO_SPACE:%lld", needed], nil);',
+  'reject(@"E_LOAD", [NSString stringWithFormat:@"E_LOAD:%@:%ld", error.domain, (long)error.code], nil);',
+]);
 
 function sourceFiles(dir: string): string[] {
   const out: string[] = [];

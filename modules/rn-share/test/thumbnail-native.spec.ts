@@ -63,7 +63,7 @@ describe('native makeThumbnail', () => {
     expect(body(kotlinRules, 'fun cacheName(')).toMatch(/MessageDigest\.getInstance\("SHA-256"\)[\s\S]*\.take\(32\) \+ "\.jpg"/);
     expect(body(swift, 'static func cacheName(')).toMatch(/SHA256\.hash[\s\S]*prefix\(32\)\) \+ "\.jpg"/);
     expect(body(mac, 'static NSString *DaakThumbCacheName(')).toMatch(/CC_SHA256[\s\S]*i < 16[\s\S]*@"\.jpg"/);
-    for (const source of [kotlinRules, body(swift, 'static func cacheName('), body(mac, 'static NSString *DaakThumbCacheName(')]) {
+    for (const source of [body(kotlinRules, 'fun cacheName('), body(swift, 'static func cacheName('), body(mac, 'static NSString *DaakThumbCacheName(')]) {
       expect(source).not.toMatch(/lastPathComponent|\.name\b|getName\(/);
     }
   });

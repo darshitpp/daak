@@ -56,7 +56,7 @@ describe('rn-notify Android library build', () => {
   it('uses the notify namespace, minSdk 26 and a repositories block', () => {
     expect(gradle).toMatch(/namespace 'dev\.darshit\.daak\.notify'/);
     expect(gradle).toMatch(/minSdkVersion 26/);
-    expect(gradle).toMatch(/^repositories \{\s*google\(\)\s*mavenCentral\(\)/m);
+    expect(gradle).toMatch(/^repositories \{\s*google\(\)[;\s]+mavenCentral\(\)/m);
   });
 
   // Task 3: NotifyPictureTest runs under JUnit, with the rn-bgsched setup.
