@@ -56,7 +56,8 @@ export interface Spec extends TurboModule {
   /**
    * Copies one picked item into `<caches>/daak-send/<uuid>/<cleaned name>` and
    * resolves the absolute path of the copy. Rejects `NO_SPACE:<needed bytes>`,
-   * `E_SOURCE_GONE`, `NOT_DOWNLOADED`, or `E_MATERIALIZE`. No reject message
+   * `E_SOURCE_GONE`, `NOT_DOWNLOADED`, `E_LOAD:<error domain>:<error code>`,
+   * or `E_MATERIALIZE`. No reject message
    * holds a name, a token, or a path.
    */
   materialize?(token: string): Promise<string>;

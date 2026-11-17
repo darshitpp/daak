@@ -94,6 +94,16 @@ describe('the macOS media host', () => {
     await expect(host('E_X', '/Users/d/secret.heic').materialize('t')).rejects.toThrow(/^E_MATERIALIZE$/);
   });
 
+  it('a load error that is not a download error keeps its domain and code', async () => {
+    const reject = (code: string, message: string) => async () => { throw Object.assign(new Error(message), { code }); };
+    const host = (code: string, message: string) => desktopMedia(fake({ materialize: reject(code, message) }));
+    await expect(host('E_LOAD', 'E_LOAD:NSCocoaErrorDomain:257').materialize('t')).rejects.toThrow(/^E_LOAD:NSCocoaErrorDomain:257$/);
+    await expect(host('E_LOAD', 'E_LOAD:NSPOSIXErrorDomain:-1').materialize('t')).rejects.toThrow(/^E_LOAD:NSPOSIXErrorDomain:-1$/);
+    // A message with a path or other text gives the bare code.
+    await expect(host('E_LOAD', 'E_LOAD:/Users/d/a.heic:1').materialize('t')).rejects.toThrow(/^E_LOAD$/);
+    await expect(host('E_LOAD', 'x').materialize('t')).rejects.toThrow(/^E_LOAD$/);
+  });
+
   it('a pick always fits, because macOS has no batch driver', async () => {
     await expect(desktopMedia(fake()).fits([{ token: 't', name: 'a.jpg', size: null }])).resolves.toBe(true);
   });
@@ -143,6 +153,14 @@ describe('the macOS PHPicker native source', () => {
     expect(share).toMatch(/URLByAppendingPathComponent:NSUUID\.UUID\.UUIDString/);
     expect(body).toMatch(/DaakSafeLeaf\(/);
     expect(body).toMatch(/loadFileRepresentationForTypeIdentifier/);
+  });
+
+  it('only a download error gives NOT_DOWNLOADED; any other load error gives E_LOAD', () => {
+    const body = objcMethod('materialize');
+    expect(body).toMatch(/DaakLoadNotDownloaded\(error\) \? @"NOT_DOWNLOADED" : @"E_LOAD"/);
+    expect(share).toMatch(/static BOOL DaakLoadNotDownloaded\(NSError \*error\)/);
+    // The message holds the domain and the code only.
+    expect(share).toMatch(/reject\(@"E_LOAD", \[NSString stringWithFormat:@"E_LOAD:%@:%ld", error\.domain, \(long\)error\.code\], nil\)/);
   });
 
   it('discardPickedCopy deletes only a slot below daak-send', () => {

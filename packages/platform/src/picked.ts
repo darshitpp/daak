@@ -69,8 +69,8 @@ export function pickMediaError(e: unknown): unknown {
 
 /**
  * The error of a native copy of one picked item. The message is
- * `NO_SPACE:<needed bytes>`, `E_SOURCE_GONE`, `NOT_DOWNLOADED`, or
- * `E_MATERIALIZE`. It holds no name and no URI.
+ * `NO_SPACE:<needed bytes>`, `E_SOURCE_GONE`, `NOT_DOWNLOADED`,
+ * `E_LOAD:<domain>:<code>`, `E_LOAD`, or `E_MATERIALIZE`. It holds no name and no URI.
  */
 export function materializeError(e: unknown): Error {
   const err = e as { code?: unknown; message?: unknown };
@@ -80,6 +80,9 @@ export function materializeError(e: unknown): Error {
   if (err?.code === 'E_SOURCE_GONE' || message === 'E_SOURCE_GONE') return new Error('E_SOURCE_GONE');
   // An iCloud item that did not download keeps its own code: the screen has its text.
   if (err?.code === 'NOT_DOWNLOADED' || message === 'NOT_DOWNLOADED') return new Error('NOT_DOWNLOADED');
+  // macOS: a load error that is not a download error. The message keeps only
+  // an error domain and a code, so the cause is visible and no path passes through.
+  if (err?.code === 'E_LOAD') return new Error(/^E_LOAD:[A-Za-z][A-Za-z0-9_.]*:-?\d+$/.test(message) ? message : 'E_LOAD');
   // Any other error gets a fixed message, so no name or URI can pass through.
   return new Error('E_MATERIALIZE');
 }

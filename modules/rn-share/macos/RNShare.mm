@@ -379,9 +379,28 @@ static void DaakMediaReject(NSError *error, long long size, NSString *other, RCT
     reject(@"NO_SPACE", [NSString stringWithFormat:@"NO_SPACE:%lld", needed], nil);
   } else if ([other isEqualToString:@"NOT_DOWNLOADED"]) {
     reject(@"NOT_DOWNLOADED", @"NOT_DOWNLOADED", nil);
+  } else if ([other isEqualToString:@"E_LOAD"]) {
+    // The domain and the code only. An NSError description can hold a path.
+    reject(@"E_LOAD", [NSString stringWithFormat:@"E_LOAD:%@:%ld", error.domain, (long)error.code], nil);
   } else {
     reject(@"E_MATERIALIZE", @"Daak could not prepare a file for sending.", nil);
   }
+}
+
+// True when a load error means that the item is not on this Mac yet: no
+// error and no file, a network error, the Photos "network access required"
+// error (PHPhotosErrorDomain 3164), or an iCloud file error (NSCocoaErrorDomain
+// 4353 to 4355). Any other error is E_LOAD, so a sandbox refusal does not show
+// the iCloud text.
+static BOOL DaakLoadNotDownloaded(NSError *error) {
+  if (error == nil) return YES;
+  if ([error.domain isEqualToString:NSURLErrorDomain]) return YES;
+  if ([error.domain isEqualToString:@"PHPhotosErrorDomain"] && error.code == 3164) return YES;
+  if ([error.domain isEqualToString:NSCocoaErrorDomain] && error.code >= NSUbiquitousFileUnavailableError &&
+      error.code <= NSUbiquitousFileUbiquityServerNotAvailable) {
+    return YES;
+  }
+  return NO;
 }
 
 // One open Photos pick. The picker holds its delegate weakly, so RNShare holds
@@ -668,7 +687,7 @@ RCT_EXPORT_METHOD(pickMedia : (RCTPromiseResolveBlock)resolve reject : (RCTPromi
 
 // Copy ONE picked item into `<caches>/daak-send/<uuid>/<cleaned name>` and
 // resolve the absolute path of the copy. Rejects NO_SPACE:<needed bytes>,
-// E_SOURCE_GONE, NOT_DOWNLOADED, or E_MATERIALIZE.
+// E_SOURCE_GONE, NOT_DOWNLOADED, E_LOAD:<domain>:<code>, or E_MATERIALIZE.
 RCT_EXPORT_METHOD(materialize : (NSString *)token resolve : (RCTPromiseResolveBlock)resolve reject : (RCTPromiseRejectBlock)reject) {
   NSItemProvider *provider = DaakMediaProvider(token);
   // A token of an earlier run has no provider.
@@ -686,10 +705,10 @@ RCT_EXPORT_METHOD(materialize : (NSString *)token resolve : (RCTPromiseResolveBl
   [provider loadFileRepresentationForTypeIdentifier:type
                                   completionHandler:^(NSURL *url, NSError *error) {
                                     NSFileManager *fm = NSFileManager.defaultManager;
-                                    // A load error or a nil URL is an iCloud item that did not download.
+                                    // A download error is NOT_DOWNLOADED. Any other load error is E_LOAD.
                                     if (url == nil || error != nil) {
                                       [fm removeItemAtURL:slot error:nil];
-                                      DaakMediaReject(error, -1, @"NOT_DOWNLOADED", reject);
+                                      DaakMediaReject(error, -1, DaakLoadNotDownloaded(error) ? @"NOT_DOWNLOADED" : @"E_LOAD", reject);
                                       return;
                                     }
                                     // The system deletes the temporary file when this handler returns.

@@ -186,6 +186,13 @@ describe('pickMedia', () => {
 });
 
 describe('materializeMedia', () => {
+  it('an E_LOAD keeps the domain and the code, and drops any other text', async () => {
+    mediaMock.materialize.mockRejectedValueOnce(Object.assign(new Error('E_LOAD:NSCocoaErrorDomain:257'), { code: 'E_LOAD' }));
+    await expect(materializeMedia('t')).rejects.toThrow(/^E_LOAD:NSCocoaErrorDomain:257$/);
+    mediaMock.materialize.mockRejectedValueOnce(Object.assign(new Error('E_LOAD:/Users/d/a.heic:1'), { code: 'E_LOAD' }));
+    await expect(materializeMedia('t')).rejects.toThrow(/^E_LOAD$/);
+  });
+
   it('materializeMedia returns the path', async () => {
     await expect(materializeMedia('content://media/1')).resolves.toBe('/cache/daak-send/U1/a.mp4');
     expect(native.materialize).toHaveBeenLastCalledWith('content://media/1');
