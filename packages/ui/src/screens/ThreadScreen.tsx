@@ -150,7 +150,8 @@ function batchBody(st: BatchRowStatus): string {
 export function largeSendError(e: unknown): string {
   const m = e instanceof Error ? e.message : '';
   if (m === 'PLAN_BUSY') return 'A large send is already running for this device.';
-  if (m === 'PLAN_TOO_LARGE') return 'Too many photos for one send. Pick fewer.';
+  // The plan text can carry the count: `PLAN_TOO_LARGE: 1001 batches, ...`.
+  if (m.startsWith('PLAN_TOO_LARGE')) return 'Too many photos for one send. Pick fewer.';
   if (m.startsWith('NO_SPACE')) return 'Not enough space to prepare these photos. Free some space and try again.';
   return 'Daak could not prepare a file for sending.';
 }

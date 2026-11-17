@@ -6,10 +6,12 @@ import { EngineProvider } from '../EngineContext';
 import { fakeEngine } from '../testing/fakeEngine';
 import { ToastProvider } from '../components/Toast';
 import { ALBUM_WINDOW, AlbumPicker, type Album, type AlbumAccess, type AlbumHost } from './AlbumPicker';
-import { ThreadScreen, type MediaRef } from './ThreadScreen';
+import { ThreadScreen, largeSendError, type MediaRef } from './ThreadScreen';
 
 const MIB = 1024 * 1024;
 const FALLBACK = 'Choose individual photos instead';
+const ICLOUD_HINT = 'Daak downloads them from iCloud first. This download uses the internet, not only your local network.';
+const TOO_MANY = 'This album has more than 8000 items. Open the album and pick fewer.';
 
 const albumsOf = (n: number): Album[] =>
   Array.from({ length: n }, (_, i) => ({ id: `a${i}`, name: `Album ${i}`, count: 10 + i, bytes: (10 + i) * MIB }));
@@ -56,6 +58,7 @@ describe('AlbumPicker', () => {
     const d = makeHost({ state: 'denied' });
     mountPicker(d.host);
     await screen.findByText('Daak needs access to your photos');
+    expect(screen.getByText(/Daak uploads nothing to a server\. Photos go only to your paired device\. An item that is only in iCloud downloads over the internet first\./)).toBeTruthy();
     expect(screen.queryByTestId('album-card-a0')).toBeNull();
     d.setState('full');
     fireEvent.press(screen.getByTestId('album-allow'));
@@ -110,6 +113,35 @@ describe('AlbumPicker', () => {
     expect(props.onSend).not.toHaveBeenCalled();
   });
 
+  it('an album above 8000 items disables the button and names the limit', async () => {
+    const { host } = makeHost({
+      albums: [
+        { id: 'big', name: 'Recents', count: 8001, bytes: 8001 * MIB },
+        { id: 'max', name: 'Max', count: 8000, bytes: 8000 * MIB },
+      ],
+    });
+    const props = mountPicker(host);
+    fireEvent.press(await screen.findByTestId('album-card-big'));
+    await screen.findByText(TOO_MANY);
+    expect(screen.getByTestId('album-send').props.accessibilityState?.disabled).toBe(true);
+    fireEvent.press(screen.getByTestId('album-send'));
+    expect(props.onSend).not.toHaveBeenCalled();
+    // The link opens the system picker, so the user can pick fewer.
+    fireEvent.press(screen.getByText('Open album to pick some'));
+    expect(props.onPickIndividual).toHaveBeenCalledTimes(1);
+
+    fireEvent.press(screen.getByTestId('album-card-max'));
+    await screen.findByText(/^Send album "Max" · 8000 items/);
+    expect(screen.queryByText(TOO_MANY)).toBeNull();
+    expect(screen.getByTestId('album-send').props.accessibilityState?.disabled).toBe(false);
+  });
+
+  it('a plan with too many batches shows the PLAN_TOO_LARGE text', () => {
+    const stock = largeSendError(new Error('PLAN_TOO_LARGE'));
+    expect(stock).toBe('Too many photos for one send. Pick fewer.');
+    expect(largeSendError(new Error('PLAN_TOO_LARGE: 1001 batches, the limit is 1000'))).toBe(stock);
+  });
+
   it('the send button names the album and sends its refs', async () => {
     const refs: MediaRef[] = [
       { token: 't1', name: 'a.jpg', size: MIB },
@@ -121,8 +153,10 @@ describe('AlbumPicker', () => {
     await screen.findByText('Send album "Trip" · 124 items · 1.8 GB');
     expect(screen.getByTestId('album-check-trip')).toBeTruthy();
     expect(screen.getByText('Photos can hold their location. Daak sends the file as it is.')).toBeTruthy();
-    // An iCloud item waits for its download. The option leaves it out.
-    expect(await screen.findByText('Waiting for iCloud')).toBeTruthy();
+    // An iCloud item downloads over the internet first. The screen says so. The option leaves it out.
+    expect(await screen.findByText('1 item is only in iCloud.')).toBeTruthy();
+    expect(screen.getByText(ICLOUD_HINT)).toBeTruthy();
+    expect(screen.queryByText('Waiting for iCloud')).toBeNull();
     expect(screen.getByTestId('album-skip-icloud').props.value).toBe(false);
     fireEvent(screen.getByTestId('album-skip-icloud'), 'valueChange', true);
     fireEvent.press(screen.getByTestId('album-send'));

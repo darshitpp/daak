@@ -30,8 +30,19 @@ const COLUMNS = 2;
 
 const FALLBACK = 'Choose individual photos instead';
 
+/**
+ * The most items of one album send: 8 items in each batch
+ * (`MAX_STAGED_COPIES` in @daak/platform) times 1000 batches (`MAX_BATCHES`).
+ * A larger album makes the plan fail with PLAN_TOO_LARGE.
+ */
+export const ALBUM_MAX_ITEMS = 8 * 1000;
+
+const tooMany = (a: Album) => a.count > ALBUM_MAX_ITEMS;
+const TOO_MANY = `This album has more than ${ALBUM_MAX_ITEMS} items. Open the album and pick fewer.`;
+
 function sendLabel(a: Album): string {
   if (a.count === 0) return 'This album is empty';
+  if (tooMany(a)) return 'This album is too large';
   const size = humanBytes(a.bytes);
   return `Send album "${a.name}" · ${a.count} ${a.count === 1 ? 'item' : 'items'}${size !== '' ? ` · ${size}` : ''}`;
 }
@@ -134,7 +145,7 @@ export function AlbumPicker({ host, onClose, onPickIndividual, onSend, onCancelS
     setSelected(album);
     setSelRefs(null);
     setError(null);
-    if (album.count === 0) return;
+    if (album.count === 0 || tooMany(album)) return;
     // The refs show the items that wait for iCloud. A later tap makes this result stale.
     host.refs(album.id).then(
       (r) => { if (alive.current && selId.current === album.id) setSelRefs(r); },
@@ -144,7 +155,7 @@ export function AlbumPicker({ host, onClose, onPickIndividual, onSend, onCancelS
 
   const send = async () => {
     const album = selected;
-    if (album === null || album.count === 0 || staging) return;
+    if (album === null || album.count === 0 || tooMany(album) || staging) return;
     if (!(await check())) return;
     const mine = ++stageSeq.current;
     stagingRef.current = true;
@@ -156,6 +167,10 @@ export function AlbumPicker({ host, onClose, onPickIndividual, onSend, onCancelS
       if (!current()) return;
       if (refs.length === 0) {
         setError('This album has nothing to send.');
+        return;
+      }
+      if (refs.length > ALBUM_MAX_ITEMS) {
+        setError(TOO_MANY);
         return;
       }
       await onSend(refs);
@@ -195,7 +210,7 @@ export function AlbumPicker({ host, onClose, onPickIndividual, onSend, onCancelS
           <Text style={[ui.muted, { textAlign: 'center' }]}>
             {access === 'unavailable'
               ? 'This device cannot show albums to Daak.'
-              : 'Access lets you send a whole album in one tap. Daak does not upload anything. Photos go only to your paired device.'}
+              : 'Access lets you send a whole album in one tap. Daak uploads nothing to a server. Photos go only to your paired device. An item that is only in iCloud downloads over the internet first.'}
           </Text>
           {access === 'denied' && !asked ? (
             <Btn label="Allow access" variant="primary" block onPress={() => void allow()} testID="album-allow" />
@@ -239,12 +254,11 @@ export function AlbumPicker({ host, onClose, onPickIndividual, onSend, onCancelS
           <View style={[ui.stackSm, { padding: spacing.lg, borderTopWidth: 1, borderColor: colors.border }]}>
             {cloudCount > 0 ? (
               <>
-                {!skipICloud ? (
-                  <View style={ui.row} testID="album-icloud-wait">
-                    <Text style={[ui.rowTitle, ui.fill]}>Waiting for iCloud</Text>
-                    <Text style={ui.rowSub}>{cloudCount} {cloudCount === 1 ? 'item' : 'items'}</Text>
-                  </View>
-                ) : null}
+                {/* A count from the refs, not a live download state. */}
+                <View testID="album-icloud">
+                  <Text style={ui.rowTitle}>{`${cloudCount} ${cloudCount === 1 ? 'item is' : 'items are'} only in iCloud.`}</Text>
+                  <Text style={ui.hint}>Daak downloads them from iCloud first. This download uses the internet, not only your local network.</Text>
+                </View>
                 <View style={ui.row}>
                   <Text style={[ui.rowTitle, ui.fill]}>Skip iCloud-only items</Text>
                   <Switch value={skipICloud} onValueChange={setSkipICloud} accessibilityLabel="Skip iCloud-only items" testID="album-skip-icloud" />
@@ -252,12 +266,13 @@ export function AlbumPicker({ host, onClose, onPickIndividual, onSend, onCancelS
               </>
             ) : null}
             <Text style={ui.hint}>Photos can hold their location. Daak sends the file as it is.</Text>
+            {selected !== null && tooMany(selected) ? <Text style={ui.errTxt}>{TOO_MANY}</Text> : null}
             {error !== null ? <Text style={ui.errTxt}>{error}</Text> : null}
             <Btn
               label={selected === null ? 'Choose an album' : sendLabel(selected)}
               variant="primary"
               block
-              disabled={selected === null || selected.count === 0 || staging}
+              disabled={selected === null || selected.count === 0 || tooMany(selected) || staging}
               onPress={() => void send()}
               testID="album-send"
             />
