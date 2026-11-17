@@ -3730,6 +3730,9 @@ pub fn retry_with(db: &Db, transfer_id: [u8; 16]) -> Result<Option<[u8; 16]>> {
     // "queued" is spec 4.2's transfers.state for a re-armed send; "pending"
     // is outbox vocabulary and is not a member of that enum.
     db.set_transfer_state(&transfer_id, "queued")?;
+    // A user Retry is a fresh send, so the send floor starts at 0. A drain
+    // backoff re-attempt is a resume and keeps the stored value.
+    db.set_bytes_done(&transfer_id, 0)?;
     Ok(Some(row.peer_device_id))
 }
 
@@ -4135,6 +4138,46 @@ async fn read_identity_public(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Task 3 fix round 2: a user Retry is a fresh send, not a resume. The
+    // send floor reads the stored bytes_done, so Retry must reset it to 0.
+    // Without the reset, a failed hash row stays at 100 percent while the
+    // data goes again.
+    #[test]
+    fn a_user_retry_resets_bytes_done_to_zero() {
+        let db = Db::open_in_memory().unwrap();
+        db.migrate().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let staging = Staging::new(root.path().to_path_buf());
+        let src = tempfile::tempdir().unwrap();
+        let f = src.path().join("a.bin");
+        std::fs::write(&f, b"data").unwrap();
+        let manifest = Manifest::batch(
+            crate::manifest::DeviceRef {
+                device_id: [9u8; 16],
+                name: "local".into(),
+            },
+            vec![
+                crate::manifest::Item::from_file(0, &f, crate::manifest::CHUNK_SIZE_DEFAULT)
+                    .unwrap(),
+            ],
+        )
+        .unwrap();
+        let id = crate::outbox::enqueue(&db, &staging, &[3u8; 16], &manifest, &[f]).unwrap();
+        let total = db.get_transfer(&id).unwrap().unwrap().bytes_total;
+        assert!(total > 0);
+        // The drain sent every byte, then the receiver reported a bad hash.
+        assert!(db.mark_outbox_sending(&id).unwrap());
+        db.set_bytes_done(&id, total).unwrap();
+        assert!(db.mark_outbox_terminal_failed(&id, "hash").unwrap());
+        db.set_transfer_state(&id, "failed").unwrap();
+
+        assert_eq!(retry_with(&db, id).unwrap(), Some([3u8; 16]));
+
+        let row = db.get_transfer(&id).unwrap().unwrap();
+        assert_eq!(row.state, "queued");
+        assert_eq!(row.bytes_done, 0, "a retry starts the bar again at 0");
+    }
 
     // The folder roots are extra data. A failure to read them must not stop
     // the inbox row from being stored.
