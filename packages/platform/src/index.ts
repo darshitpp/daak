@@ -20,3 +20,4 @@ export * from './receive';
 export * from './securestore';
 export * from './share';
 export * from './shortcuts';
+export * from './thumbnail';

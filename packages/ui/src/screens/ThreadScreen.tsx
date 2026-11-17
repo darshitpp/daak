@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Keyboard,
   KeyboardAvoidingView,
@@ -8,6 +8,7 @@ import {
   TextInput,
   View,
   useWindowDimensions,
+  type LayoutChangeEvent,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
 } from 'react-native';
@@ -16,6 +17,7 @@ import { useEngine } from '../EngineContext';
 import { Bubble, bubbleKind } from '../components/Bubble';
 import { FolderBubble, PillBubble } from '../components/FolderBubble';
 import { FolderSheet } from '../components/FolderSheet';
+import { memoThumbs, visibleKeys } from '../components/Preview';
 import { Sheet } from '../components/Sheet';
 import { useToast } from '../components/Toast';
 import { Btn, Empty, Note, ProgressBar, Status, deviceLabel, presenceOf, type DeviceNoun } from '../components/ds';
@@ -302,6 +304,7 @@ export function ThreadScreen({
   pickLabel = 'Add files',
   media,
   batch,
+  makeThumbnail,
 }: {
   peerDeviceId: string;
   onBack: () => void;
@@ -334,6 +337,8 @@ export function ThreadScreen({
   media?: MediaHost;
   /** The state of a large send. When it is absent, the thread draws no batch row. */
   batch?: BatchHost;
+  /** The thumbnail decoder of the host. When it is absent, a file shows the extension tile. */
+  makeThumbnail?: (path: string) => Promise<string | null>;
 }) {
   const engine = useEngine();
   const toast = useToast();
@@ -520,10 +525,34 @@ export function ThreadScreen({
     }
   };
 
+  // Thumbnails. One decode for each file while the screen is open. A row asks
+  // for its thumbnail only after it was on screen once. The thread is a
+  // ScrollView, so the rows report their layout and the scroll gives the
+  // viewport. `seen` only grows, so a state change happens only when a new row
+  // comes into view.
+  const thumb = useMemo(() => (makeThumbnail ? memoThumbs(makeThumbnail) : undefined), [makeThumbnail]);
+  const boxes = useRef(new Map<string, { y: number; h: number }>());
+  const [seen, setSeen] = useState<ReadonlySet<string>>(() => new Set());
+  const checkSeen = () => {
+    const { offset, view } = metrics.current;
+    if (!thumb || view <= 0) return;
+    const now = visibleKeys(boxes.current, offset, view);
+    setSeen((prev) => {
+      const fresh = [...now].filter((k) => !prev.has(k));
+      return fresh.length === 0 ? prev : new Set([...prev, ...fresh]);
+    });
+  };
+  const rowLayout = (key: string) => (e: LayoutChangeEvent) => {
+    const { y, height } = e.nativeEvent.layout;
+    boxes.current.set(key, { y, h: height });
+    checkSeen();
+  };
+
   const onScroll = (ev: NativeSyntheticEvent<NativeScrollEvent>) => {
     const { contentOffset, contentSize, layoutMeasurement } = ev.nativeEvent;
     metrics.current = { offset: contentOffset.y, content: contentSize.height, view: layoutMeasurement.height };
     stick.current = contentSize.height - (contentOffset.y + layoutMeasurement.height) <= NEAR_BOTTOM;
+    checkSeen();
     if (contentOffset.y <= 40) void loadOlder();
   };
 
@@ -1038,6 +1067,9 @@ export function ThreadScreen({
       progress={p}
       meta={meta}
       onStopRunning={onStopRunning}
+      thumb={it.type === 'file' ? thumb : undefined}
+      visible={seen.has(itemKey(it))}
+      onLayout={thumb && it.type === 'file' ? rowLayout(itemKey(it)) : undefined}
       onCopy={
         actions?.copy
           ? (t) => {
@@ -1123,6 +1155,7 @@ export function ThreadScreen({
         ref={scroller}
         contentContainerStyle={ui.threadList}
         onScroll={onScroll}
+        onLayout={(e) => { metrics.current.view = e.nativeEvent.layout.height; checkSeen(); }}
         scrollEventThrottle={64}
         onContentSizeChange={onContentSize}
         keyboardShouldPersistTaps="handled"

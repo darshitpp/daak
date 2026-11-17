@@ -20,6 +20,7 @@ import {
   discardPickedCopy,
   folderStats,
   isMedia,
+  makeThumbnail,
   appInfo,
   deviceInfo,
   copyToClipboard,
@@ -437,6 +438,9 @@ export default function App() {
           batch={batchHost}
           folderStats={folderStats}
           discardPickedCopy={discardPickedCopy}
+          // The thumbnail of a photo or a video row. It resolves null until
+          // the native decoder exists, so the thread shows tiles.
+          makeThumbnail={makeThumbnail}
           inboxActions={mobileInboxActions}
           // The prototype's "...isn't showing? See what to check" affordances,
           // on the Devices tab and in Settings. This is the ONLY thing that

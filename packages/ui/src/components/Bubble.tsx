@@ -1,9 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AccessibilityInfo, Animated, Pressable, StyleSheet, Text, View } from 'react-native';
+import { AccessibilityInfo, Animated, Pressable, StyleSheet, Text, View, type LayoutChangeEvent } from 'react-native';
 import type { ThreadItem } from '@daak/core';
 import { colors, ui } from '../theme';
 import { humanBytes } from '../screens/quarantine-facts';
 import { itemKey } from '../screens/thread-merge';
+import { Preview, type ThumbFor } from './Preview';
 
 export type BubbleKind = 'text' | 'file' | 'held' | 'failed' | 'waiting' | 'stopped';
 
@@ -20,6 +21,12 @@ export function bubbleKind(i: ThreadItem): BubbleKind {
   if (out && (i.transferState === 'queued' || i.transferState === 'paused')) return 'waiting';
   return i.type === 'text' ? 'text' : 'file';
 }
+
+const styles = StyleSheet.create({
+  // Design `.f`: the preview, then the name and the size.
+  fileLine: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  fileText: { flexShrink: 1 },
+});
 
 /** The error fill is drawn at this share of its tint. A full tint drops warnInk below 4.5:1. */
 export const FAILED_FILL_OPACITY = 0.3;
@@ -122,7 +129,7 @@ function prefix(text: string): { shown: string; cut: boolean } {
  * OUTBOUND item only: the protocol is push-only, and a receiver cannot ask for
  * the bytes again.
  */
-export function Bubble({ item, onCopy, onCopyWhole, onPreview, onShare, onOpenHeld, onRetry, onStop, progress, meta, onStopRunning }: {
+export function Bubble({ item, onCopy, onCopyWhole, onPreview, onShare, onOpenHeld, onRetry, onStop, progress, meta, onStopRunning, thumb, visible = false, onLayout }: {
   item: ThreadItem;
   onCopy?: (text: string) => void;
   /** Copy of a text that the engine cut (`textTruncated`): the host fetches the whole text. */
@@ -138,6 +145,12 @@ export function Bubble({ item, onCopy, onCopyWhole, onPreview, onShare, onOpenHe
   meta?: string;
   /** Stops a transfer that runs now. Shows the Stop sending control. */
   onStopRunning?: () => void;
+  /** The thumbnail decoder of the host. Without it a file shows the extension tile. */
+  thumb?: ThumbFor;
+  /** The row is on screen. Only a visible row asks for a thumbnail. */
+  visible?: boolean;
+  /** The layout of the whole row. The screen uses it for visibility. */
+  onLayout?: (e: LayoutChangeEvent) => void;
 }) {
   const kind = bubbleKind(item);
   const out = item.direction === 'out';
@@ -185,11 +198,14 @@ export function Bubble({ item, onCopy, onCopyWhole, onPreview, onShare, onOpenHe
     const receiving = !out && (item.state === 'pending' || item.state === 'receiving' || item.state === 'verifying');
     const sub = [size, kind === 'held' ? 'Held back' : receiving ? 'Receiving' : ''].filter(Boolean).join(' · ');
     content = (
-      <>
-        <Text style={ui.rowTitle} numberOfLines={2}>{name}</Text>
-        <Text style={ui.hint}>{sub}</Text>
-        {meta ? <Text style={ui.hint}>{meta}</Text> : null}
-      </>
+      <View style={styles.fileLine}>
+        <Preview item={item} visible={visible} thumb={thumb} />
+        <View style={styles.fileText}>
+          <Text style={ui.rowTitle} numberOfLines={2}>{name}</Text>
+          <Text style={ui.hint}>{sub}</Text>
+          {meta ? <Text style={ui.hint}>{meta}</Text> : null}
+        </View>
+      </View>
     );
   }
 
@@ -210,7 +226,7 @@ export function Bubble({ item, onCopy, onCopyWhole, onPreview, onShare, onOpenHe
   );
 
   return (
-    <View style={[ui.msg, out ? ui.msgOut : ui.msgIn]} testID={`bubble-${itemKey(item)}`}>
+    <View style={[ui.msg, out ? ui.msgOut : ui.msgIn]} testID={`bubble-${itemKey(item)}`} onLayout={onLayout}>
       <View style={ui.msgLine}>
         {bubble}
         {kind === 'file' && onShare && hasPath ? (

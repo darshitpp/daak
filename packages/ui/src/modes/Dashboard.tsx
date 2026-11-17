@@ -24,7 +24,7 @@ import { ui } from '../theme';
  * so nothing here reads it) only so the host's re-render on store changes still
  * lands. ponytail: drop the prop once nothing reads it.
  */
-export function Dashboard({ state, engine, peerDeviceId, onPickFiles, inboxActions, pair, alert, alertRouteToken, settingsRouteToken, onCheckConnection, onUnpair, downloadFolder, photos, deviceNoun, windowChrome, keyboardAvoiding, settingsHost, initialFiles, initialShareToken, onShareSend, onCancelShare, onPickFolder, folderStats, discardPickedCopy, pickLabel, media, batch }: {
+export function Dashboard({ state, engine, peerDeviceId, onPickFiles, inboxActions, pair, alert, alertRouteToken, settingsRouteToken, onCheckConnection, onUnpair, downloadFolder, photos, deviceNoun, windowChrome, keyboardAvoiding, settingsHost, initialFiles, initialShareToken, onShareSend, onCancelShare, onPickFolder, folderStats, discardPickedCopy, pickLabel, media, batch, makeThumbnail }: {
   state: UiState; engine: DaakEngine; peerDeviceId?: string;
   onPickFiles?: () => Promise<string[]>;
   inboxActions?: InboxActions;
@@ -69,6 +69,8 @@ export function Dashboard({ state, engine, peerDeviceId, onPickFiles, inboxActio
   media?: MediaHost;
   /** The state of a large send. Absent when the host has no batch driver. */
   batch?: BatchHost;
+  /** The thumbnail decoder of the host. When it is absent, a file shows the extension tile. */
+  makeThumbnail?: (path: string) => Promise<string | null>;
 }) {
   void state;
   return (
@@ -84,6 +86,7 @@ export function Dashboard({ state, engine, peerDeviceId, onPickFiles, inboxActio
           pickLabel={pickLabel}
           media={media}
             batch={batch}
+          makeThumbnail={makeThumbnail}
           inboxActions={inboxActions}
           pair={pair}
           alert={alert}

@@ -71,6 +71,7 @@ export function AppShell({
   pickLabel,
   media,
   batch,
+  makeThumbnail,
 }: {
   background?: React.ReactNode;
   pair?: React.ReactNode | ((onPaired: () => void) => React.ReactNode);
@@ -138,6 +139,8 @@ export function AppShell({
   media?: MediaHost;
   /** The state of a large send. Absent when the host has no batch driver. */
   batch?: BatchHost;
+  /** The thumbnail decoder of the host. When it is absent, a file shows the extension tile. */
+  makeThumbnail?: (path: string) => Promise<string | null>;
 }) {
   const [root, setRoot] = useState<Tab>('devices');
   const [stack, setStack] = useState<Route[]>([]);
@@ -289,6 +292,7 @@ export function AppShell({
         pickLabel={pickLabel}
         media={media}
         batch={batch}
+        makeThumbnail={makeThumbnail}
       />
     );
   } else if (shown !== undefined) {

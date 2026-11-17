@@ -56,6 +56,7 @@ export function mockPlatformHost(overrides: Record<string, unknown> = {}) {
     discardPickedCopy: jest.fn(async () => undefined),
     releaseMedia: jest.fn(async () => undefined),
     sweepPickedCopies: jest.fn(async () => undefined),
+    makeThumbnail: jest.fn(async () => null),
     presentShare: jest.fn(async () => true),
     copyToClipboard: jest.fn(async () => true),
     requestBatteryExemption: jest.fn(async () => false),
