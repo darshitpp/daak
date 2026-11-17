@@ -14,7 +14,10 @@ class DaakClipboard: NSObject {
                        reject: @escaping RCTPromiseRejectBlock) {
     // UIPasteboard is main-thread-only, and this is called straight from the
     // engine.on handler, which is not on main.
-    DispatchQueue.main.async { resolve(UIPasteboard.general.string = text) }
+    DispatchQueue.main.async {
+      UIPasteboard.general.string = text
+      resolve(true)
+    }
   }
 
   @objc func getString(_ resolve: @escaping RCTPromiseResolveBlock,

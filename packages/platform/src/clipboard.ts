@@ -7,5 +7,6 @@ import NativeDaakClipboard from '@daak/rn-clipboard';
  * getString for a future paste action, and nothing calls it).
  */
 export async function copyToClipboard(text: string): Promise<boolean> {
-  return NativeDaakClipboard.setString(text);
+  // Only an explicit true counts. A native resolve of undefined is a refusal.
+  return (await NativeDaakClipboard.setString(text)) === true;
 }
