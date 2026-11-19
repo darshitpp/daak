@@ -49,7 +49,7 @@ export function mockPlatformHost(overrides: Record<string, unknown> = {}) {
     pickFolder: jest.fn(async () => null),
     pickFilesOrFolders: jest.fn(async () => null),
     pickMedia: jest.fn(async () => []),
-    // No native album methods: the Add sheet has no Albums row.
+    // No native album methods: Photos or Videos opens the system picker.
     albumsAvailable: jest.fn(() => false),
     albumAccess: jest.fn(async () => 'unavailable'),
     requestAlbumAccess: jest.fn(async () => 'denied'),

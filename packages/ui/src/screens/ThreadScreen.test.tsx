@@ -117,9 +117,9 @@ describe('ThreadScreen', () => {
 
   const many = (n: number) => Array.from({ length: n }, (_, i) => `/Users/d/f${i}.pdf`);
 
-  it('folds more than 3 files into one summary chip and keeps Send on the screen', async () => {
+  it('folds more than 3 files into one "N files" pill and keeps Send on the screen', async () => {
     mount(fakeEngine([peer]), { initialFiles: many(40) });
-    expect(await screen.findByText('40 files · Review')).toBeTruthy();
+    expect(await screen.findByText('40 files ▾')).toBeTruthy();
     expect(screen.queryByTestId('remove-f0.pdf')).toBeNull();
     expect(screen.getByTestId('send')).not.toBeDisabled();
   });
@@ -136,7 +136,7 @@ describe('ThreadScreen', () => {
     expect(screen.getByText('40 files')).toBeTruthy();
     fireEvent.press(screen.getByTestId('review-remove-f0.pdf'));
     expect(screen.getByText('39 files')).toBeTruthy();
-    expect(screen.getByText('39 files · Review')).toBeTruthy();
+    expect(screen.getByText('39 files ▾')).toBeTruthy();
     expect(screen.queryByTestId('review-remove-f0.pdf')).toBeNull();
   });
 
@@ -1251,14 +1251,16 @@ describe('ThreadScreen folder staging', () => {
       await screen.findByText('Nothing here yet');
       fireEvent.press(screen.getByTestId('pick-files'));
       await waitFor(() => expect(folderStats).toHaveBeenCalledTimes(loose + listedCount));
-      if (loose + listedCount > 3) fireEvent.press(await screen.findByTestId('files-review'));
+      // A staged folder keeps its own chip. Only the loose files fold into the pill.
+      if (loose > 3) fireEvent.press(await screen.findByTestId('files-review'));
       else if (listedCount > 0) fireEvent.press(await screen.findByTestId('open-dir0'));
       else return; // 1 loose file has no review sheet to open.
       const scroll = await screen.findByTestId('review-scroll');
+      // The loose files are one list, and the open folder is one tree. Both are virtual lists.
       const trees = screen.queryAllByTestId('file-tree');
-      expect(trees.length).toBe(listedCount > 0 ? 1 : 0);
+      expect(trees.length).toBe((listedCount > 0 ? 1 : 0) + (loose > 0 ? 1 : 0));
       const scrollH = Number(flat(scroll.props.style).maxHeight);
-      const treeH = trees.length === 1 ? Number(flat(trees[0].props.style).maxHeight) + FOLDER_HEAD_H : 0;
+      const treeH = trees.reduce((sum, t) => sum + Number(flat(t.props.style).maxHeight), 0) + (listedCount > 0 ? FOLDER_HEAD_H : 0);
       expect(scrollH + treeH + SHEET_CHROME).toBeLessThan(height);
       // Every shut folder header is in the one scroll list, so its count does not add height.
       for (let i = 1; i < listedCount; i += 1) {
@@ -1274,7 +1276,9 @@ describe('ThreadScreen folder staging', () => {
     await screen.findByText('f0.pdf');
     fireEvent.press(screen.getByTestId('pick-files'));
     fireEvent.press(screen.getByTestId('pick-menu-folder'));
-    fireEvent.press(await screen.findByText('4 items · Review'));
+    // 3 files and 1 folder: the folder is not part of the pill count, so no pill shows.
+    expect(screen.queryByTestId('files-review')).toBeNull();
+    fireEvent.press(await screen.findByTestId('open-album'));
     expect(screen.getByText('album')).toBeTruthy();
     expect(screen.getByText('12 files · 34.0 MB')).toBeTruthy();
     // The folder size counts in the total. The folder is never asked for a file size.
@@ -1918,7 +1922,7 @@ describe('ThreadScreen progress in the bubbles', () => {
   });
 });
 
-// Task 8: Add Photos or Videos and the simple path.
+// Task 8: Photos or Videos and the simple path.
 describe('ThreadScreen add photos', () => {
   afterEach(async () => { await settle(0); });
 
@@ -1942,23 +1946,24 @@ describe('ThreadScreen add photos', () => {
     return screen.findByText('a.jpg');
   };
 
-  it('the sheet shows Add Photos or Videos only when media is set', async () => {
+  it('the sheet shows Photos or Videos only when media is set', async () => {
     mount(fakeEngine([peer]), host());
     await screen.findByText('Nothing here yet');
     fireEvent.press(screen.getByTestId('pick-files'));
     expect(screen.getByTestId('pick-menu-photos')).toBeTruthy();
-    expect(screen.getByText('Add Photos or Videos')).toBeTruthy();
+    expect(screen.getByText('Photos or Videos')).toBeTruthy();
+    expect(screen.queryByText('Add Photos or Videos')).toBeNull();
   });
 
-  it('the add sheet has no Add title', async () => {
+  it('the add sheet has the title Add', async () => {
     mount(fakeEngine([peer]), host());
     await screen.findByText('Nothing here yet');
     fireEvent.press(screen.getByTestId('pick-files'));
     expect(screen.getByTestId('pick-menu-photos')).toBeTruthy();
-    expect(screen.queryByText('Add')).toBeNull();
+    expect(screen.getByText('Add')).toBeTruthy();
   });
 
-  it('no media prop shows no Add Photos or Videos button', async () => {
+  it('no media prop shows no Photos or Videos button', async () => {
     const { media: _unused, ...rest } = host();
     mount(fakeEngine([peer]), rest);
     await screen.findByText('Nothing here yet');
@@ -2776,7 +2781,8 @@ describe('ThreadScreen add sheet rows', () => {
     expect(screen.getByTestId('pick-menu-files')).toBeTruthy();
     expect(screen.getByTestId('pick-menu-folder')).toBeTruthy();
     expect(screen.queryByTestId('pick-menu-anything')).toBeNull();
-    expect(screen.getByText('Add Photos or Videos')).toBeTruthy();
+    expect(screen.getByText('Photos or Videos')).toBeTruthy();
+    expect(screen.queryByText('Add Photos or Videos')).toBeNull();
     expect(screen.getByText('From your library')).toBeTruthy();
     expect(screen.getByText('Files')).toBeTruthy();
     expect(screen.getByText('Pick one or more files')).toBeTruthy();
@@ -2794,7 +2800,8 @@ describe('ThreadScreen add sheet rows', () => {
     expect(screen.getByTestId('pick-menu-anything')).toBeTruthy();
     expect(screen.queryByTestId('pick-menu-files')).toBeNull();
     expect(screen.queryByTestId('pick-menu-folder')).toBeNull();
-    expect(screen.getByText('Add Photos or Videos')).toBeTruthy();
+    expect(screen.getByText('Photos or Videos')).toBeTruthy();
+    expect(screen.queryByText('Add Photos or Videos')).toBeNull();
     expect(screen.getByText('Files or Folders')).toBeTruthy();
     expect(screen.getByText('Pick anything')).toBeTruthy();
     fireEvent.press(screen.getByTestId('pick-menu-anything'));
@@ -2883,5 +2890,147 @@ describe('ThreadScreen add sheet rows', () => {
     expect(await screen.findByTestId('pick-error')).toBeTruthy();
     await waitFor(() => expect(host.discardPickedCopy).toHaveBeenCalledWith('/c/daak-send/U9/bad'));
     expect(screen.queryByText('bad')).toBeNull();
+  });
+});
+
+// Wave 3 (A): more than 3 items of one staging fold into one "N files" pill.
+// Files, photos, and videos count as files. A staged folder keeps its own chip.
+describe('ThreadScreen staging pill', () => {
+  afterEach(async () => { await settle(0); });
+
+  const refs = (...names: string[]) => names.map((n) => ({ token: `t-${n}`, name: n, size: 10 }));
+  const host = (picked: MediaRef[]) => {
+    const release = jest.fn<Promise<void>, [string[]]>(async () => {});
+    return {
+      media: {
+        pick: jest.fn<Promise<MediaRef[]>, []>(async () => picked),
+        materialize: jest.fn<Promise<string>, [string]>(async (t) => `/cache/daak-send/${t}`),
+        fits: jest.fn<Promise<boolean>, [MediaRef[]]>(async () => true),
+        release,
+      },
+      release,
+      onPickFiles: jest.fn(async () => [] as string[]),
+      onPickFolder: jest.fn(async (): Promise<string | null> => null),
+      discardPickedCopy: jest.fn(async () => {}),
+    };
+  };
+  const pickPhotos = async () => {
+    fireEvent.press(screen.getByTestId('pick-files'));
+    fireEvent.press(screen.getByTestId('pick-menu-photos'));
+  };
+
+  it('folds files and photos together into one "N files" pill', async () => {
+    const h = host(refs('a.jpg', 'b.mov', 'c.png'));
+    mount(fakeEngine([peer]), { ...h, initialFiles: ['/Users/d/x.pdf', '/Users/d/y.pdf'] });
+    await screen.findByText('x.pdf');
+    await pickPhotos();
+    expect(await screen.findByText('5 files ▾')).toBeTruthy();
+    expect(screen.queryByTestId('remove-media-t-a.jpg')).toBeNull();
+    expect(screen.queryByTestId('remove-x.pdf')).toBeNull();
+    expect(screen.getByTestId('send')).not.toBeDisabled();
+  });
+
+  it('folds 4 photos with no file into one pill', async () => {
+    const h = host(refs('a.jpg', 'b.mov', 'c.png', 'd.heic'));
+    mount(fakeEngine([peer]), h);
+    await screen.findByText('Nothing here yet');
+    await pickPhotos();
+    expect(await screen.findByText('4 files ▾')).toBeTruthy();
+    expect(screen.queryByTestId('remove-media-t-a.jpg')).toBeNull();
+  });
+
+  it('keeps one chip for each item at 3 items', async () => {
+    const h = host(refs('a.jpg', 'b.mov'));
+    mount(fakeEngine([peer]), { ...h, initialFiles: ['/Users/d/x.pdf'] });
+    await screen.findByText('x.pdf');
+    await pickPhotos();
+    expect(await screen.findByTestId('remove-media-t-a.jpg')).toBeTruthy();
+    expect(screen.getByTestId('remove-x.pdf')).toBeTruthy();
+    expect(screen.queryByTestId('files-review')).toBeNull();
+  });
+
+  it('a tap on the pill lists every file and photo, and a removal lowers the count until the chips return', async () => {
+    const h = host(refs('a.jpg', 'b.mov', 'c.png'));
+    mount(fakeEngine([peer]), { ...h, initialFiles: ['/Users/d/x.pdf', '/Users/d/y.pdf'] });
+    await screen.findByText('x.pdf');
+    await pickPhotos();
+    fireEvent.press(await screen.findByTestId('files-review'));
+    const tree = screen.getByTestId('file-tree');
+    for (const n of ['x.pdf', 'y.pdf', 'a.jpg', 'b.mov', 'c.png']) expect(within(tree).getByText(n)).toBeTruthy();
+    // A photo row removes the photo and gives back its access.
+    fireEvent.press(screen.getByTestId('review-remove-media-t-a.jpg'));
+    expect(h.release).toHaveBeenCalledWith(['t-a.jpg']);
+    expect(screen.getByText('4 files ▾')).toBeTruthy();
+    expect(within(screen.getByTestId('file-tree')).queryByText('a.jpg')).toBeNull();
+    // A file row removes the file. At 3 items the chips return.
+    fireEvent.press(screen.getByTestId('review-remove-x.pdf'));
+    expect(screen.queryByText('3 files ▾')).toBeNull();
+    expect(screen.queryByTestId('files-review')).toBeNull();
+    expect(screen.getByTestId('remove-y.pdf')).toBeTruthy();
+    expect(screen.getByTestId('remove-media-t-b.mov')).toBeTruthy();
+    expect(screen.getByTestId('remove-media-t-c.png')).toBeTruthy();
+  });
+
+  it('the review sheet title counts the photos and shows no total when a photo has no size', async () => {
+    const fileSizes = jest.fn(async (p: string[]) => p.map(() => 1024));
+    const h = host([{ token: 't-a.jpg', name: 'a.jpg', size: null }, ...refs('b.mov', 'c.png')]);
+    mount(fakeEngine([peer]), { ...h, initialFiles: ['/Users/d/x.pdf'], actions: { fileSizes } });
+    await screen.findByText('x.pdf');
+    await pickPhotos();
+    fireEvent.press(await screen.findByTestId('files-review'));
+    await waitFor(() => expect(fileSizes).toHaveBeenCalled());
+    await settle();
+    expect(screen.getByText('4 files')).toBeTruthy();
+    expect(screen.queryByText(/^4 files · /)).toBeNull();
+  });
+
+  it('a staged folder keeps its chip and is not part of the count', async () => {
+    const COPY = '/data/cache/daak-send/U1/album';
+    const h = host(refs('a.jpg', 'b.mov', 'c.png'));
+    mount(fakeEngine([peer]), {
+      ...h,
+      initialFiles: ['/Users/d/x.pdf'],
+      onPickFolder: jest.fn(async (): Promise<string | null> => COPY),
+      folderStats: jest.fn(async (p: string) => (p === COPY ? { files: 12, bytes: 1024 } : null)),
+    });
+    await screen.findByText('x.pdf');
+    await pickPhotos();
+    fireEvent.press(screen.getByTestId('pick-files'));
+    fireEvent.press(screen.getByTestId('pick-menu-folder'));
+    expect(await screen.findByText('album · 12 files')).toBeTruthy();
+    expect(screen.getByText('4 files ▾')).toBeTruthy();
+  });
+});
+
+// Wave 3 (B): the Add sheet of the design add-sheet.html.
+describe('ThreadScreen add sheet look', () => {
+  afterEach(async () => { await settle(0); });
+
+  const media = () => ({
+    pick: jest.fn(async (): Promise<MediaRef[]> => []),
+    materialize: jest.fn(async (t: string) => `/cache/${t}`),
+    fits: jest.fn(async () => true),
+  });
+
+  it('each Android row has an icon tile and a chevron', async () => {
+    mount(fakeEngine([peer]), { media: media(), onPickFiles: async () => [], onPickFolder: async () => null });
+    await screen.findByText('Nothing here yet');
+    fireEvent.press(screen.getByTestId('pick-files'));
+    expect(within(screen.getByTestId('pick-menu-photos')).getByTestId('menu-icon-photo')).toBeTruthy();
+    expect(within(screen.getByTestId('pick-menu-files')).getByTestId('menu-icon-file')).toBeTruthy();
+    expect(within(screen.getByTestId('pick-menu-folder')).getByTestId('menu-icon-folder')).toBeTruthy();
+    expect(screen.getAllByTestId('menu-chevron')).toHaveLength(3);
+  });
+
+  it('the iOS and macOS rows have the photo and folder icons', async () => {
+    mount(fakeEngine([peer]), {
+      media: media(),
+      pickFilesOrFolders: jest.fn(async () => ({ files: [], folders: [] })),
+    });
+    await screen.findByText('Nothing here yet');
+    fireEvent.press(screen.getByTestId('pick-files'));
+    expect(within(screen.getByTestId('pick-menu-photos')).getByTestId('menu-icon-photo')).toBeTruthy();
+    expect(within(screen.getByTestId('pick-menu-anything')).getByTestId('menu-icon-folder')).toBeTruthy();
+    expect(screen.getAllByTestId('menu-chevron')).toHaveLength(2);
   });
 });

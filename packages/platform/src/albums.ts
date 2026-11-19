@@ -5,7 +5,7 @@
 //
 // The native methods come in Task 12b. This file reads them defensively, as
 // `thumbnail.ts` does: a missing method means "albums are not supported", and
-// the host then gives the Add sheet no Albums row.
+// the host then gives no album picker: Photos or Videos opens the system picker.
 import { TurboModuleRegistry } from 'react-native';
 import type { TurboModule } from 'react-native';
 import type { StartOptions } from './batchDriver';

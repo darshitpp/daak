@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState, FlatList, Image, Pressable, Switch, Text, View } from 'react-native';
 import { Btn, Note } from '../components/ds';
+import { PhotoIcon } from '../components/icons';
 import { colors, radius, spacing, ui } from '../theme';
 import { humanBytes } from './quarantine-facts';
 import type { MediaRef } from './ThreadScreen';
@@ -10,7 +11,8 @@ export type Album = { id: string; name: string; count: number; bytes: number; co
 
 /**
  * The album verbs of the host (design add-sheet.html, screens 2 and 3). The
- * Add sheet shows the Albums row only when the host gives this object.
+ * Photos or Videos row of the Add sheet opens this picker only when the host
+ * gives this object.
  */
 export type AlbumHost = {
   /** The access now. It does not ask the user. */
@@ -229,12 +231,19 @@ export function AlbumPicker({ host, onClose, onPickIndividual, onSend, onCancelS
         <View style={[ui.pad, ui.fill]}><Text style={ui.muted}>Reading your albums</Text></View>
       ) : !granted ? (
         <View style={[ui.pad, ui.fill, { justifyContent: 'center' }, ui.stack]}>
+          <View
+            testID="album-access-icon"
+            style={[ui.iconTile, { width: 80, height: 80, borderRadius: radius.lg, alignSelf: 'center' }]}
+          >
+            <PhotoIcon size={36} />
+          </View>
           <Text style={[ui.h2, { textAlign: 'center' }]}>Daak needs access to your photos</Text>
           <Text style={[ui.muted, { textAlign: 'center' }]}>
             {access === 'unavailable'
               ? 'This device cannot show albums to Daak.'
               : 'Access lets you send a whole album in one tap. Daak uploads nothing to a server. Photos go only to your paired device. An item that is only in iCloud downloads over the internet first.'}
           </Text>
+          <Text style={[ui.hint, { textAlign: 'center' }]}>End to end encrypted</Text>
           {access === 'denied' && !asked ? (
             <Btn label="Allow access" variant="primary" block onPress={() => void allow()} testID="album-allow" />
           ) : null}

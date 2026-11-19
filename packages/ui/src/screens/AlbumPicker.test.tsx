@@ -53,6 +53,14 @@ describe('AlbumPicker', () => {
     expect(screen.queryByTestId('album-card-a999')).toBeNull();
   });
 
+  it('the access step has the photo icon and the line End to end encrypted (design add-sheet.html screen 2)', async () => {
+    const { host } = makeHost({ state: 'denied' });
+    mountPicker(host);
+    await screen.findByText('Daak needs access to your photos');
+    expect(screen.getByTestId('album-access-icon')).toBeTruthy();
+    expect(screen.getByText('End to end encrypted')).toBeTruthy();
+  });
+
   it('denied, limited, and full states', async () => {
     // Denied: the permission step. Allow access asks the OS.
     const d = makeHost({ state: 'denied' });
@@ -300,20 +308,40 @@ describe('the Add sheet', () => {
       </EngineProvider>,
     );
 
-  it('the Add sheet shows Albums only when the host supplies the capability', async () => {
-    mount({ media: media() });
+  it('the Photos or Videos row calls the system picker when the host has no albums', async () => {
+    const m = media();
+    mount({ media: m });
     await screen.findByText('Nothing here yet');
     fireEvent.press(screen.getByTestId('pick-files'));
-    expect(screen.getByTestId('pick-menu-photos')).toBeTruthy();
-    expect(screen.queryByTestId('pick-menu-albums')).toBeNull();
-    screen.unmount();
+    // The design add-sheet.html has no separate Albums row.
+    expect(screen.queryByText('Albums')).toBeNull();
+    fireEvent.press(screen.getByTestId('pick-menu-photos'));
+    await waitFor(() => expect(m.pick).toHaveBeenCalledTimes(1));
+    expect(screen.queryByTestId('album-picker')).toBeNull();
+  });
 
+  it('the Photos or Videos fallback link opens the system picker', async () => {
     const m = media();
     const { host } = makeHost({ albums: [{ id: 'trip', name: 'Trip', count: 2, bytes: 2 * MIB }] });
     mount({ media: m, albums: host });
     await screen.findByText('Nothing here yet');
     fireEvent.press(screen.getByTestId('pick-files'));
-    fireEvent.press(screen.getByTestId('pick-menu-albums'));
+    fireEvent.press(screen.getByTestId('pick-menu-photos'));
+    fireEvent.press(await screen.findByTestId('album-fallback'));
+    await waitFor(() => expect(m.pick).toHaveBeenCalledTimes(1));
+    expect(screen.queryByTestId('album-picker')).toBeNull();
+  });
+
+  it('the Photos or Videos row opens the album picker when the host supplies albums', async () => {
+    const m = media();
+    const { host } = makeHost({ albums: [{ id: 'trip', name: 'Trip', count: 2, bytes: 2 * MIB }] });
+    mount({ media: m, albums: host });
+    await screen.findByText('Nothing here yet');
+    fireEvent.press(screen.getByTestId('pick-files'));
+    expect(screen.queryByText('Albums')).toBeNull();
+    fireEvent.press(screen.getByTestId('pick-menu-photos'));
+    expect(await screen.findByTestId('album-picker')).toBeTruthy();
+    expect(m.pick).not.toHaveBeenCalled();
     fireEvent.press(await screen.findByTestId('album-card-trip'));
     await screen.findByText(/^Send album "Trip"/);
     fireEvent.press(screen.getByTestId('album-send'));

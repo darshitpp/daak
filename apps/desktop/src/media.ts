@@ -40,7 +40,7 @@ const lazyNative: MediaNative = {
 
 /**
  * The macOS media host. It has no album verbs and no `startLarge` (ruling 4),
- * so the add menu shows `Add Photos or Videos` and `Files or Folders` only.
+ * so the add menu shows `Photos or Videos` and `Files or Folders` only.
  *
  * `fits` is always true. macOS has no batch driver, so `false` only gives a
  * toast. A full disk fails the copy with `NO_SPACE`, and the composer deletes

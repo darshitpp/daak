@@ -117,8 +117,8 @@ it('shows the tree from the platform folder list in the review sheet', async () 
   expect(screen.getByText('sub/')).toBeTruthy();
 });
 
-// The Add Photos or Videos row reaches the platform media picker.
-it('the Add Photos or Videos button reaches the platform picker', async () => {
+// The Photos or Videos row reaches the platform media picker.
+it('the Photos or Videos button reaches the platform picker', async () => {
   const { pickMedia } = jest.requireMock('@daak/platform');
   pickMedia.mockResolvedValueOnce([{ token: 'tok1', name: 'IMG_1.jpg', size: 5 }]);
   const pixel = { deviceId: 'aa'.repeat(16), name: 'Pixel 9', addr: '192.168.1.9:40001', online: true, presence: 'online' as const, paired: true };

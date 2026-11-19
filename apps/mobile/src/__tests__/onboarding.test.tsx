@@ -35,7 +35,7 @@ const mockPermissionRows = (facts: { notificationsGranted?: boolean }) => ({
 });
 jest.mock('@daak/platform', () => ({
   pickFiles: jest.fn(async () => []),
-  // No native album methods: the Add sheet has no Albums row.
+  // No native album methods: Photos or Videos opens the system picker.
   albumsAvailable: () => false,
   readOnboarding: (...args: unknown[]) => mockReadOnboarding(...args),
   writeOnboarding: (...args: unknown[]) => mockWriteOnboarding(...(args as [])),

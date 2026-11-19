@@ -17,7 +17,8 @@ import type { DaakEvent, DeviceInfo, ThreadItem, TransferSummary } from '@daak/c
 import { useEngine } from '../EngineContext';
 import { Bubble, bubbleKind } from '../components/Bubble';
 import { FolderBubble, PillBubble } from '../components/FolderBubble';
-import { FolderReview, reviewHeights } from '../components/FileTree';
+import { FileTree, FolderReview, reviewHeights } from '../components/FileTree';
+import { ChevronRightIcon, FileIcon, FolderIcon, PhotoIcon } from '../components/icons';
 import { FolderSheet } from '../components/FolderSheet';
 import { memoThumbs, visibleKeys } from '../components/Preview';
 import { Sheet } from '../components/Sheet';
@@ -25,19 +26,20 @@ import { AlbumPicker, type AlbumHost } from './AlbumPicker';
 import { useToast } from '../components/Toast';
 import { Btn, Empty, Note, ProgressBar, Status, deviceLabel, presenceOf, type DeviceNoun } from '../components/ds';
 import type { InboxActions } from '../inbox-actions';
-import { colors, control, ui } from '../theme';
+import { colors, control, radius, ui } from '../theme';
 import { humanBytes } from './quarantine-facts';
 import { useTransferSpeed } from '../state/speed';
 import { deviceStatus, useDevice, useDevicesLoad } from '../state/store';
 import { itemPercents } from '../state/progress';
 import { EMPTY_THREAD, itemKey, mergeThread, prependOlder, type ThreadView } from './thread-merge';
-import { folderPlaces, groupThread, rowKey, rowTransferId, savedLine, type FolderRow, type PillRow, type Row } from './thread-groups';
+import { folderPlaces, groupThread, pathsToThreadItems, rowKey, rowTransferId, savedLine, type FolderRow, type PillRow, type Row } from './thread-groups';
 
 /** A staged folder. With `list` (paths below the folder) the review sheet shows its tree. */
 export type StagedFolder = { files: number; bytes: number; list?: { path: string; size: number }[] };
 
 const PAGE = 50;
-// More staged files than this fold into one summary chip. The composer must keep a fixed height.
+// More staged files, photos, and videos than this fold into one "N files" pill.
+// A staged folder keeps its own chip. The composer must keep a fixed height.
 const MAX_CHIPS = 3;
 // How near the bottom (in points) still counts as "reading the newest items".
 const NEAR_BOTTOM = 80;
@@ -362,11 +364,11 @@ export function ThreadScreen({
   discardPickedCopy?: (path: string) => Promise<void>;
   /** The label of the add button when there is no folder menu. */
   pickLabel?: string;
-  /** The photo picker. When it is set, the add menu has an Add Photos or Videos row. */
+  /** The photo picker. When it is set, the add menu has a Photos or Videos row. */
   media?: MediaHost;
   /**
-   * The album verbs of the host. With `media.startLarge` the add menu has an
-   * Albums row. An album send always goes through `startLarge`.
+   * The album verbs of the host. With `media.startLarge` the Photos or Videos
+   * row opens the album picker. An album send always goes through `startLarge`.
    */
   albums?: AlbumHost;
   /** The state of a large send. When it is absent, the thread draws no batch row. */
@@ -628,10 +630,11 @@ export function ThreadScreen({
   const name = device ? deviceLabel(device) : 'this device';
   const canSend = device != null && (files.length > 0 || mediaRefs.length > 0 || text.trim() !== '') && !sending && !preparing;
 
-  // The review state ends when no file is left. Staging files again then shows the chip.
+  // The review state ends when nothing staged is left. Staging again then shows the chip.
+  const stagedCount = files.length + mediaRefs.length;
   useEffect(() => {
-    if (files.length === 0) setReviewing(false);
-  }, [files.length]);
+    if (stagedCount === 0) setReviewing(false);
+  }, [stagedCount]);
 
   const fileSizes = actions?.fileSizes;
   // Sizes load while the review sheet is open, once for each path that has no size yet.
@@ -654,19 +657,48 @@ export function ThreadScreen({
   }, [reviewing, files, fileSizes, sizes, folders]);
 
   const sizeOf = (p: string): number | null => folders[p]?.bytes ?? (typeof sizes[p] === 'number' ? (sizes[p] as number) : null);
-  const allKnown = files.length > 0 && files.every((p) => sizeOf(p) !== null);
-  const total = allKnown ? humanBytes(files.reduce((a, p) => a + (sizeOf(p) as number), 0)) : '';
+  // A photo with no size makes the total unknown. The sheet then shows no total.
+  const allKnown = stagedCount > 0 && files.every((p) => sizeOf(p) !== null) && mediaRefs.every((r) => typeof r.size === 'number');
+  const total = allKnown
+    ? humanBytes(files.reduce((a, p) => a + (sizeOf(p) as number), 0) + mediaRefs.reduce((a, r) => a + (r.size as number), 0))
+    : '';
   // A folder is not a file, so a list with a folder counts items (design `#cd-files-list`).
   const staged = Object.keys(folders).some((p) => files.includes(p))
-    ? plural(files.length, 'item', 'items')
-    : plural(files.length, 'file', 'files');
+    ? plural(stagedCount, 'item', 'items')
+    : plural(stagedCount, 'file', 'files');
+
+  // The loose files and the photos and videos: every staged item that is not a folder.
+  // The review sheet lists them as minimal sent items in the folder tree, so the list is virtual.
+  // `owners[i]` is the path or the photo of item i. A photo has no path, so it shows the extension tile.
+  const loose = useMemo(() => {
+    const paths = files.filter((p) => !folders[p]);
+    const flat = (name: string) => name.replace(/\//g, '_');
+    const items: ThreadItem[] = [
+      ...pathsToThreadItems(paths.map((p) => ({ path: p, size: 0 }))).map((it, i) => ({
+        ...it,
+        size: typeof sizes[paths[i]] === 'number' ? (sizes[paths[i]] as number) : null,
+        group: { name: '', rel: flat(base(paths[i])), files: 0, bytes: 0 },
+      })),
+      ...pathsToThreadItems(mediaRefs.map((r) => ({ path: r.name, size: 0 }))).map((it, i) => ({
+        ...it,
+        itemIndex: paths.length + i,
+        size: mediaRefs[i].size,
+        destPath: null,
+        sourcePath: null,
+        group: { name: '', rel: flat(mediaRefs[i].name), files: 0, bytes: 0 },
+      })),
+    ];
+    const owners: ({ path: string } | { ref: MediaRef })[] = [...paths.map((path) => ({ path })), ...mediaRefs.map((ref) => ({ ref }))];
+    return { items, owners };
+  }, [files, folders, mediaRefs, sizes]);
+  const folded = loose.items.length > MAX_CHIPS;
 
   // The staged folders with a file list, and the one whose tree the review sheet shows.
   const listed = files.filter((p) => folders[p]?.list !== undefined);
   const openPath = reviewOpen === '' ? '' : reviewOpen !== null && listed.includes(reviewOpen) ? reviewOpen : listed[0];
   // The listed folder whose tree shows. With 1 listed folder, its tree always shows.
   const treePath = listed.length === 1 ? listed[0] : listed.find((p) => p === openPath);
-  const heights = reviewHeights(windowHeight, treePath !== undefined);
+  const heights = reviewHeights(windowHeight, treePath !== undefined, loose.items.length > 0);
 
   // Marks each path that is a folder. A path that is not a folder gets no entry.
   const measure = async (paths: string[]) => {
@@ -745,6 +777,11 @@ export function ThreadScreen({
   // An album goes to the batch path as a whole. The picker closes when the
   // first batch starts. An error shows under the composer.
   const canAlbums = albums !== undefined && media?.startLarge !== undefined;
+  const openAlbums = () => {
+    setMenuOpen(false);
+    setPickError(null);
+    setAlbumsOpen(true);
+  };
   const sendAlbum = async (refs: MediaRef[]) => {
     if (!media?.startLarge) return;
     try {
@@ -1088,6 +1125,31 @@ export function ThreadScreen({
     </View>
   );
 
+  // A photo leaves the staging and gives back its access.
+  const removeMedia = (r: MediaRef) => {
+    setMediaRefs((cur) => cur.filter((x) => x.token !== r.token));
+    release([r.token]);
+  };
+
+  // The Remove button of one loose row in the review sheet.
+  const removeLoose = (i: ThreadItem) => {
+    const o = loose.owners[i.itemIndex];
+    if (o === undefined) return null;
+    return 'path' in o ? (
+      <Btn label="Remove" accessibilityLabel={`Remove ${base(o.path)}`} size="sm" variant="quiet" testID={`review-remove-${base(o.path)}`} onPress={() => remove(o.path)} />
+    ) : (
+      <Btn
+        label="Remove"
+        accessibilityLabel={`Remove ${o.ref.name}`}
+        size="sm"
+        variant="quiet"
+        disabled={sending}
+        testID={`review-remove-media-${o.ref.token}`}
+        onPress={() => removeMedia(o.ref)}
+      />
+    );
+  };
+
   const removeChip = (p: string) => folders[p] ? folderChip(p) : (
     <Pressable
       key={p}
@@ -1415,26 +1477,30 @@ export function ThreadScreen({
         {files.length > 0 || mediaRefs.length > 0 || preparing ? (
           <View style={ui.stackSm}>
             <View style={[ui.row, { flexWrap: 'wrap' }]}>
-              {files.length > MAX_CHIPS ? (
-                <Pressable
-                  onPress={() => { Keyboard.dismiss(); setReviewing(true); }}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Review ${staged}`}
-                  testID="files-review"
-                  style={({ pressed }) => [ui.chip, pressed ? ui.pressed : null]}
-                >
-                  <Text style={ui.chipLabel}>{`${staged} · Review`}</Text>
-                </Pressable>
+              {folded ? (
+                <>
+                  {/* Design thread-previews.html: one pill with an expand arrow. A tap lists the items. */}
+                  <Pressable
+                    onPress={() => { Keyboard.dismiss(); setReviewing(true); }}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Review ${plural(loose.items.length, 'file', 'files')}`}
+                    testID="files-review"
+                    style={({ pressed }) => [ui.chip, pressed ? ui.pressed : null]}
+                  >
+                    <Text style={ui.chipLabel}>
+                      {`${plural(loose.items.length, 'file', 'files')} `}
+                      <Text style={{ color: colors.muted }}>▾</Text>
+                    </Text>
+                  </Pressable>
+                  {files.filter((p) => folders[p]).map((p) => removeChip(p))}
+                </>
               ) : (
                 files.map((p) => removeChip(p))
               )}
-              {mediaRefs.map((r) => (
+              {folded ? null : mediaRefs.map((r) => (
                 <Pressable
                   key={r.token}
-                  onPress={() => {
-                    setMediaRefs((cur) => cur.filter((x) => x.token !== r.token));
-                    release([r.token]);
-                  }}
+                  onPress={() => removeMedia(r)}
                   disabled={sending}
                   accessibilityRole="button"
                   accessibilityLabel={`Remove ${r.name}`}
@@ -1486,53 +1552,46 @@ export function ThreadScreen({
 
       {/* Design add-sheet.html: the host capability picks the rows. iOS and macOS
           give the merged picker: 2 rows. Android gives Files and Folder: 3 rows. */}
-      <Sheet open={menuOpen} onClose={() => setMenuOpen(false)}>
+      <Sheet open={menuOpen} title="Add" onClose={() => setMenuOpen(false)}>
         <View style={ui.stackSm}>
-          {media ? <MenuRow title="Add Photos or Videos" sub="From your library" onPress={pickMedia} testID="pick-menu-photos" /> : null}
-          {canAlbums ? (
-            <MenuRow title="Albums" sub="Send a whole album" onPress={() => { setMenuOpen(false); setPickError(null); setAlbumsOpen(true); }} testID="pick-menu-albums" />
-          ) : null}
+          {/* With album access the row opens the album picker. It asks for access first,
+              and its link "Choose individual photos instead" opens the system picker. */}
+          {media ? <MenuRow icon="photo" title="Photos or Videos" sub="From your library" onPress={canAlbums ? openAlbums : pickMedia} testID="pick-menu-photos" /> : null}
           {pickFilesOrFolders ? (
-            <MenuRow title="Files or Folders" sub="Pick anything" onPress={pickAnything} testID="pick-menu-anything" />
+            <MenuRow icon="folder" title="Files or Folders" sub="Pick anything" onPress={pickAnything} testID="pick-menu-anything" />
           ) : (
             <>
-              {onPickFiles ? <MenuRow title="Files" sub="Pick one or more files" onPress={pick} testID="pick-menu-files" /> : null}
-              {onPickFolder ? <MenuRow title="Folder" sub="Send a whole folder" onPress={pickFolder} testID="pick-menu-folder" /> : null}
+              {onPickFiles ? <MenuRow icon="file" title="Files" sub="Pick one or more files" onPress={pick} testID="pick-menu-files" /> : null}
+              {onPickFolder ? <MenuRow icon="folder" title="Folder" sub="Send a whole folder" onPress={pickFolder} testID="pick-menu-folder" /> : null}
             </>
           )}
         </View>
       </Sheet>
 
       <Sheet
-        open={reviewing && files.length > 0}
+        open={reviewing && stagedCount > 0}
         title={staged + (total !== '' ? ` · ${total}` : '')}
         onClose={() => setReviewing(false)}
         actions={<Btn label="Done" variant="quiet" block onPress={() => setReviewing(false)} testID="files-review-done" />}
       >
-        {/* One height budget: the loose rows and the shut folder headers scroll in one list.
-            Only the open tree is outside it, because a virtual list must not be inside a ScrollView. */}
+        {/* The loose files and photos list as a folder lists its files: a virtual list with
+            the preview, the name, the size, and a Remove button for each row. */}
+        {loose.items.length > 0 ? (
+          <FileTree items={loose.items} maxHeight={heights.loose} thumb={thumb} trail={removeLoose} />
+        ) : null}
+        {/* One height budget: the folder rows and the shut folder headers scroll in one list.
+            The two virtual lists are outside it, because a virtual list must not be inside a ScrollView. */}
         <ScrollView testID="review-scroll" style={{ maxHeight: heights.scroll }} keyboardShouldPersistTaps="handled">
           <View style={ui.list}>
-            {files.filter((p) => folders[p]?.list === undefined).map((p) => (
+            {files.filter((p) => folders[p] !== undefined && folders[p].list === undefined).map((p) => (
+              // A folder is one row. The sheet does not list its files.
               <View key={p} style={ui.listRow}>
-                {folders[p] ? (
-                  // A folder is one row. The sheet does not list its files.
-                  <View style={ui.fill}>
-                    <Text style={ui.rowTitle} numberOfLines={1} ellipsizeMode="middle">{base(p)}</Text>
-                    <Text style={ui.rowSub}>
-                      {[plural(folders[p].files, 'file', 'files'), humanBytes(folders[p].bytes)].filter(Boolean).join(' · ')}
-                    </Text>
-                  </View>
-                ) : (
                 <View style={ui.fill}>
-                  <Text style={ui.rowTitle} numberOfLines={1} ellipsizeMode="middle">{splitExt(base(p))[0]}
-                    <Text style={{ color: colors.meta }}>{splitExt(base(p))[1]}</Text>
+                  <Text style={ui.rowTitle} numberOfLines={1} ellipsizeMode="middle">{base(p)}</Text>
+                  <Text style={ui.rowSub}>
+                    {[plural(folders[p].files, 'file', 'files'), humanBytes(folders[p].bytes)].filter(Boolean).join(' · ')}
                   </Text>
-                  {typeof sizes[p] === 'number' && humanBytes(sizes[p] as number) !== '' ? (
-                    <Text style={ui.rowSub}>{humanBytes(sizes[p] as number)}</Text>
-                  ) : null}
                 </View>
-                )}
                 <Btn
                   label="Remove"
                   accessibilityLabel={`Remove ${base(p)}`}
@@ -1609,9 +1668,17 @@ export function ThreadScreen({
 // 45 degrees. The stroke is the design 1.75 at 20 points.
 const CLIP_STROKE = 1.75;
 
-/** The paperclip of the add button on a phone. */
-/** One row of the Add sheet: a title and a line below it. */
-function MenuRow({ title, sub, onPress, testID }: { title: string; sub: string; onPress: () => void; testID: string }) {
+const MENU_ICONS = { photo: PhotoIcon, file: FileIcon, folder: FolderIcon };
+
+/** One row of the Add sheet (design add-sheet.html `.rowbtn`): an icon tile, a title, a line below it, and a chevron. */
+function MenuRow({ icon, title, sub, onPress, testID }: {
+  icon: keyof typeof MENU_ICONS;
+  title: string;
+  sub: string;
+  onPress: () => void;
+  testID: string;
+}) {
+  const Icon = MENU_ICONS[icon];
   return (
     <Pressable
       accessibilityRole="button"
@@ -1619,16 +1686,21 @@ function MenuRow({ title, sub, onPress, testID }: { title: string; sub: string; 
       accessibilityHint={sub}
       onPress={onPress}
       testID={testID}
-      style={({ pressed }) => [ui.btn, ui.btnQuiet, ui.btnBlock, { alignItems: 'flex-start' }, pressed ? ui.pressed : null]}
+      style={({ pressed }) => [ui.row, { minHeight: 64, paddingHorizontal: 8, borderRadius: radius.md }, pressed ? ui.pressed : null]}
     >
+      <View style={ui.iconTile}>
+        <Icon testID={`menu-icon-${icon}`} />
+      </View>
       <View style={ui.rowMain}>
         <Text style={ui.rowTitle}>{title}</Text>
         <Text style={ui.rowSub}>{sub}</Text>
       </View>
+      <ChevronRightIcon testID="menu-chevron" />
     </Pressable>
   );
 }
 
+/** The paperclip of the add button on a phone. */
 function PaperclipIcon({ color = colors.fg }: { color?: string }) {
   return (
     <View testID="paperclip-icon" style={{ width: 20, height: 20, alignItems: 'center', justifyContent: 'center', transform: [{ rotate: '45deg' }] }}>

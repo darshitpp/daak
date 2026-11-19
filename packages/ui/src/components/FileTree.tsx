@@ -138,17 +138,24 @@ export const REVIEW_BODY = 0.6;
 export const FOLDER_HEAD_H = 96;
 
 /**
- * The review sheet heights. Without an open tree, the scroll list keeps its
- * old cap. With an open tree, the scroll list, the open folder header, and the
- * tree share one budget of REVIEW_BODY of the window height. The number of
- * files and folders does not change the budget, because every row except the
- * open tree is in the scroll list.
+ * The review sheet heights. Without a list, the scroll list keeps its old cap.
+ * With the open folder tree or the list of loose files, the scroll list, the
+ * open folder header, and the lists share one budget of REVIEW_BODY of the
+ * window height. The two lists split their part when both show. The number of
+ * files and folders does not change the budget, because every row outside the
+ * two virtual lists is in the scroll list.
  */
-export function reviewHeights(windowHeight: number, treeOpen: boolean): { scroll: number; tree: number } {
-  if (!treeOpen) return { scroll: Math.min(320, windowHeight * 0.4), tree: 0 };
-  const room = Math.max(0, windowHeight * REVIEW_BODY - FOLDER_HEAD_H);
-  const tree = Math.min(320, room * 0.6);
-  return { scroll: Math.min(320, room - tree), tree };
+export function reviewHeights(
+  windowHeight: number,
+  treeOpen: boolean,
+  looseOpen = false,
+): { scroll: number; tree: number; loose: number } {
+  if (!treeOpen && !looseOpen) return { scroll: Math.min(320, windowHeight * 0.4), tree: 0, loose: 0 };
+  const room = Math.max(0, windowHeight * REVIEW_BODY - (treeOpen ? FOLDER_HEAD_H : 0));
+  const lists = Math.min(320, room * 0.6);
+  const scroll = Math.min(320, room - lists);
+  if (treeOpen && looseOpen) return { scroll, tree: lists / 2, loose: lists / 2 };
+  return { scroll, tree: treeOpen ? lists : 0, loose: looseOpen ? lists : 0 };
 }
 
 /**

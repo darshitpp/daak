@@ -247,7 +247,7 @@ export function DaakDashboardShell({ engine, runtime }: {
           onCancelShare={consumeServiceFiles}
           // One panel picks files and folders (RNShare.mm pickFilesOrFolders).
           // The Photos picker (RNShare.mm pickMedia) adds the second menu row.
-          // macOS has no album list, so there is no Albums row.
+          // macOS has no album list, so Photos or Videos opens the system picker.
           pickFilesOrFolders={desktopPickFilesOrFolders}
           media={desktopMediaHost}
           // Deletes only the photo copies that the media host made.

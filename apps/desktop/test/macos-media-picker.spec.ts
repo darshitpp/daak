@@ -5,7 +5,7 @@ import { desktopMedia, type MediaNative } from '../src/media';
 import { parseMediaRefs } from '@daak/platform/src/picked';
 
 // Task 4 (follow-up wave): the macOS Photos picker. The add menu of the
-// dashboard shows `Add Photos or Videos` and `Files or Folders`. The native
+// dashboard shows `Photos or Videos` and `Files or Folders`. The native
 // picker is PHPickerViewController in RNShare.mm. A Node test cannot run it,
 // so the native rules are pinned on the source text.
 const read = (...parts: string[]) => readFileSync(join(__dirname, '..', ...parts), 'utf8');
@@ -50,7 +50,7 @@ describe('the macOS media host', () => {
     const dashboard = shells.slice(at);
     expect(dashboard).toMatch(/media=\{\s*desktopMediaHost\s*\}/);
     expect(dashboard).toMatch(/discardPickedCopy=\{\s*desktopDiscardPickedCopy\s*\}/);
-    // macOS has no album list (ruling 4). Without `albums` the menu has no Albums row.
+    // macOS has no album list (ruling 4). Without `albums` Photos or Videos opens the system picker.
     expect(shells).not.toMatch(/albums=\{/);
     expect(shells).toMatch(/import \{[^}]*desktopMediaHost[^}]*\} from '\.\/media'/);
   });

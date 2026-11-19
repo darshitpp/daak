@@ -112,7 +112,7 @@ const albumHost: AlbumHost = {
 
 /**
  * The album verbs, or undefined when the native module has no album methods
- * (Task 12b adds them). The Add sheet then shows no Albums row.
+ * (Task 12b adds them). Photos or Videos then opens the system picker.
  */
 export function attachedAlbums(): AlbumHost | undefined {
   return albumsAvailable() ? albumHost : undefined;

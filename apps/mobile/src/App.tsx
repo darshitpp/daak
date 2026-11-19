@@ -442,7 +442,7 @@ export default function App() {
           // ACTION_OPEN_DOCUMENT_TREE cannot return a file.
           pickFilesOrFolders={Platform.OS === 'ios' ? pickAttachedAnything : undefined}
           media={attachedMedia}
-          // The Albums row of the Add sheet. Absent until the native album methods exist.
+          // The album picker of the Photos or Videos row. Absent until the native album methods exist.
           albums={albums}
           batch={batchHost}
           folderStats={folderStats}
