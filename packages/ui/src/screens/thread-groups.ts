@@ -250,9 +250,12 @@ export function savedLine(places: FolderPlaces | null, library?: string, saveFol
   }
 }
 
+/** `1 file`, `5 files`. The composer pill, the thread pill, and the review sheet use it. */
+export const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
+
 /** `12 files · 34.0 MB`. */
 export function folderSub(row: Pick<FolderRow, 'files'>, size: string): string {
-  return [`${row.files} ${row.files === 1 ? 'file' : 'files'}`, size].filter(Boolean).join(' · ');
+  return [plural(row.files, 'file', 'files'), size].filter(Boolean).join(' · ');
 }
 
 /**

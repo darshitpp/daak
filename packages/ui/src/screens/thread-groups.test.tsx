@@ -341,7 +341,15 @@ describe('groupThread pill', () => {
     const p = pillOf(rows, 0);
     expect(p.items).toHaveLength(5);
     mountPill(p);
-    expect(screen.getByText('5 items · 5.0 KB')).toBeTruthy();
+    expect(screen.getByText('5 files · 5.0 KB')).toBeTruthy();
+    expect(screen.getByLabelText(/^5 files, 5\.0 KB/)).toBeTruthy();
+  });
+
+  it('the pill label uses the plural rule: "1 file" and "N files"', () => {
+    const p = pillOf(groupThread([0, 1, 2, 3].map((i) => file(i))), 0);
+    mountPill({ ...p, items: p.items.slice(0, 1), bytes: 1024 });
+    expect(screen.getByText('1 file · 1.0 KB')).toBeTruthy();
+    expect(screen.getByLabelText(/^1 file, 1\.0 KB/)).toBeTruthy();
   });
 
   it('a mixed transfer of loose files and a folder counts only the loose files', () => {

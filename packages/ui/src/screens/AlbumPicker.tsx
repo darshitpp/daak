@@ -228,8 +228,8 @@ export function AlbumPicker({ host, onClose, onPickIndividual, onSend, onCancelS
 
   return (
     <View style={[ui.screen, { backgroundColor: colors.bg }]} testID="album-picker">
-      {/* Design add-sheet.html screen 2 has no header bar. The fallback link and
-          the Android back button leave the access step. */}
+      {/* Design add-sheet.html screen 2 has no header bar. Cancel, the fallback
+          link, and the Android back button leave the access step. */}
       {access !== null && !granted ? null : (
         <View style={[ui.row, { padding: spacing.sm }]}>
           <Pressable accessibilityRole="button" accessibilityLabel="Close" onPress={onClose} style={ui.iconbtn} testID="album-close">
@@ -245,6 +245,11 @@ export function AlbumPicker({ host, onClose, onPickIndividual, onSend, onCancelS
       ) : !granted ? (
         // Design `.perm`: the text block in the middle, the buttons at the bottom.
         <View style={perm.screen} testID="album-access">
+          {/* Not in the design. iOS has no back button, so this is the direct way out.
+              It is absolute, so the centred block does not move. */}
+          <Pressable accessibilityRole="button" accessibilityLabel="Cancel" onPress={onClose} style={perm.cancel} testID="album-cancel">
+            <Text style={perm.cancelText}>Cancel</Text>
+          </Pressable>
           <View style={perm.mid} testID="album-access-mid">
             <View
               testID="album-access-icon"
@@ -358,6 +363,8 @@ const perm = StyleSheet.create({
   lockText: { fontSize: 12, color: colors.muted },
   link: { minHeight: 44, padding: 8, marginTop: 2, alignSelf: 'center', justifyContent: 'center' },
   linkText: { fontSize: 14, color: colors.fg, textDecorationLine: 'underline' },
+  cancel: { position: 'absolute', top: 0, left: 8, minHeight: 44, paddingHorizontal: 8, justifyContent: 'center', zIndex: 1 },
+  cancelText: { fontSize: 14, color: colors.muted },
 });
 
 const tabStyle = (on: boolean) => ({

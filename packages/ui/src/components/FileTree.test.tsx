@@ -6,7 +6,7 @@ import { humanBytes } from '../screens/quarantine-facts';
 import { pathsToThreadItems } from '../screens/thread-groups';
 import { threadItem } from '../testing/threadFixtures';
 import { cleanName, NAME_MAX } from './clean-name';
-import { FileTree, FolderReview, TREE_FIRST_ROWS } from './FileTree';
+import { FileTree, TREE_FIRST_ROWS } from './FileTree';
 
 const tree = (paths: { path: string; size: number }[]) => <FileTree items={pathsToThreadItems(paths)} maxHeight={320} />;
 
@@ -133,44 +133,5 @@ describe('FileTree', () => {
     });
     expect(thumb).not.toHaveBeenCalled();
     expect(screen.getByText('JPG')).toBeTruthy();
-  });
-});
-
-describe('FolderReview', () => {
-  it('the sheet without a file list keeps the count and size view', () => {
-    render(<FolderReview name="album" count={42} bytes={380 * 1024 * 1024} />);
-    expect(screen.getByText('album')).toBeTruthy();
-    expect(screen.getByText(`42 files · ${humanBytes(380 * 1024 * 1024)}`)).toBeTruthy();
-    expect(screen.queryByTestId('file-tree')).toBeNull();
-  });
-
-  it('the sheet says how many files it shows when the list is cut', () => {
-    const files = [{ path: 'a.txt', size: 1 }, { path: 'b.txt', size: 2 }];
-    const { rerender } = render(<FolderReview name="album" count={5000} bytes={3} files={files} />);
-    expect(screen.getByText('Showing the first 2 of 5000 files')).toBeTruthy();
-    expect(screen.getByText('Showing the first 2 of 5000 files').props.numberOfLines).toBe(1);
-    rerender(<FolderReview name="album" count={2} bytes={3} files={files} />);
-    expect(screen.queryByText(/Showing the first/)).toBeNull();
-  });
-
-  it('a shut folder review hides its tree, and a tap on the name opens it', () => {
-    const onToggle = jest.fn();
-    const files = [{ path: 'a.txt', size: 1 }];
-    const { rerender } = render(<FolderReview name="album" count={1} bytes={1} files={files} open={false} onToggle={onToggle} />);
-    expect(screen.queryByTestId('file-tree')).toBeNull();
-    expect(screen.getByText('▸')).toBeTruthy();
-    fireEvent.press(screen.getByTestId('review-folder-album'));
-    expect(onToggle).toHaveBeenCalledTimes(1);
-    rerender(<FolderReview name="album" count={1} bytes={1} files={files} open onToggle={onToggle} />);
-    expect(screen.getByTestId('file-tree')).toBeTruthy();
-    expect(screen.getByText('▾')).toBeTruthy();
-  });
-
-  it('the sheet with a file list shows the tree', () => {
-    render(<FolderReview name="album" count={2} bytes={3} files={[{ path: 'a.txt', size: 1 }, { path: 'sub/b.txt', size: 2 }]} root="/copies/album" />);
-    expect(screen.getByText('2 files · 3 B')).toBeTruthy();
-    expect(screen.getByTestId('file-tree')).toBeTruthy();
-    expect(screen.getByText('a.txt')).toBeTruthy();
-    expect(screen.getByText('sub/')).toBeTruthy();
   });
 });

@@ -86,6 +86,31 @@ describe('AlbumPicker', () => {
     expect(screen.getByTestId('album-access-icloud')).toHaveTextContent('An item that is only in iCloud downloads over the internet first.');
   });
 
+  // Wave 4: iOS has no back button. A small muted Cancel at the top left closes
+  // the access step. The design has no control there.
+  it.each(['denied', 'unavailable'] as const)('the access step (%s) has a discreet Cancel that closes the picker', async (state) => {
+    const flat = (el: { props: { style?: unknown } }): Record<string, unknown> => StyleSheet.flatten(el.props.style as never) ?? {};
+    const { host } = makeHost({ state });
+    const props = mountPicker(host);
+    await screen.findByText('Daak needs access to your photos');
+    const cancel = screen.getByRole('button', { name: 'Cancel' });
+    expect(cancel.props.testID).toBe('album-cancel');
+    // Absolute, so the centred text block does not move. 44 pt high for a touch.
+    expect(flat(cancel)).toMatchObject({ position: 'absolute', top: 0, left: 8, minHeight: 44 });
+    expect(flat(screen.getByText('Cancel'))).toMatchObject({ fontSize: 14, color: colors.muted });
+    fireEvent.press(cancel);
+    expect(props.onClose).toHaveBeenCalledTimes(1);
+    expect(props.onPickIndividual).not.toHaveBeenCalled();
+  });
+
+  it('the album list keeps its Close button and has no Cancel', async () => {
+    const { host } = makeHost({ state: 'full' });
+    mountPicker(host);
+    await screen.findByTestId('album-card-a0');
+    expect(screen.getByTestId('album-close')).toBeTruthy();
+    expect(screen.queryByTestId('album-cancel')).toBeNull();
+  });
+
   it('the Android back button closes the picker', async () => {
     const handlers: (() => boolean)[] = [];
     const spy = jest.spyOn(BackHandler, 'addEventListener').mockImplementation((_e, h) => {

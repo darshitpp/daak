@@ -71,6 +71,7 @@ export function AppShell({
   folderStats,
   discardPickedCopy,
   pickLabel,
+  addMenu,
   media,
   albums,
   batch,
@@ -141,6 +142,8 @@ export function AppShell({
   discardPickedCopy?: (path: string) => Promise<void>;
   /** The label of the add button when there is no folder menu. macOS sets `Add files or folders`. */
   pickLabel?: string;
+  /** The Add menu kind. `popover` (macOS): a small panel next to the add button. Default: the bottom sheet. */
+  addMenu?: 'sheet' | 'popover';
   media?: MediaHost;
   /** The album verbs. See ThreadScreen. Absent when the native module has no album access. */
   albums?: AlbumHost;
@@ -298,6 +301,7 @@ export function AppShell({
         folderStats={folderStats}
         discardPickedCopy={discardPickedCopy}
         pickLabel={pickLabel}
+        addMenu={addMenu}
         media={media}
         albums={albums}
         batch={batch}

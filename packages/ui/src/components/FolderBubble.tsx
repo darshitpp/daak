@@ -2,7 +2,7 @@ import React from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { ui } from '../theme';
 import { humanBytes } from '../screens/quarantine-facts';
-import { folderStateWord, folderSub, type FolderRow, type PillRow } from '../screens/thread-groups';
+import { folderStateWord, folderSub, plural, type FolderRow, type PillRow } from '../screens/thread-groups';
 import type { ThreadItem } from '@daak/core';
 import { BubbleFill, Quick, fillStyles, whenLabel } from './Bubble';
 
@@ -116,7 +116,7 @@ export function FolderBubble({ row, savedLine, onOpen, percentOf, onStopRunning,
 
 /**
  * One bubble for the loose files of one send of more than 3 files (design
- * `thread-previews.html`). A press opens or closes it. The screen keeps the
+ * `thread-previews.html`). The title is `N files · <size>`. A press opens or closes it. The screen keeps the
  * open state and draws the item bubbles below it. The fill and the count use
  * the transfer state and the byte sum of the items, not the first item.
  */
@@ -147,8 +147,9 @@ export function PillBubble({ row, open, onToggle, percentOf, onStopRunning, meta
   const shown = [word, failedNote, running ? meta : undefined].filter(Boolean).join(' · ') || null;
   const warn = row.state === 'failed' || row.state === 'held' || row.failed > 0;
   const waiting = row.state === 'waiting' || row.state === 'trying';
-  const title = `${n} items · ${size}`;
-  const label = [`${n} items`, size, shown === null ? '' : shown.charAt(0).toLowerCase() + shown.slice(1)].filter(Boolean).join(', ');
+  // The grouped pill says "files" on every app, as the staging pill does (user ruling, wave 4).
+  const title = `${plural(n, 'file', 'files')} · ${size}`;
+  const label = [plural(n, 'file', 'files'), size, shown === null ? '' : shown.charAt(0).toLowerCase() + shown.slice(1)].filter(Boolean).join(', ');
 
   return (
     <GroupBubble

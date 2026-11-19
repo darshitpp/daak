@@ -17,7 +17,7 @@ import type { DaakEvent, DeviceInfo, ThreadItem, TransferSummary } from '@daak/c
 import { useEngine } from '../EngineContext';
 import { Bubble, bubbleKind } from '../components/Bubble';
 import { FolderBubble, PillBubble } from '../components/FolderBubble';
-import { FileTree, FolderReview, reviewHeights } from '../components/FileTree';
+import { FileTree, reviewHeights } from '../components/FileTree';
 import { ChevronRightIcon, FileIcon, FolderIcon, PhotoIcon } from '../components/icons';
 import { FolderSheet } from '../components/FolderSheet';
 import { memoThumbs, visibleKeys } from '../components/Preview';
@@ -32,7 +32,7 @@ import { useTransferSpeed } from '../state/speed';
 import { deviceStatus, useDevice, useDevicesLoad } from '../state/store';
 import { itemPercents } from '../state/progress';
 import { EMPTY_THREAD, itemKey, mergeThread, prependOlder, type ThreadView } from './thread-merge';
-import { folderPlaces, groupThread, pathsToThreadItems, rowKey, rowTransferId, savedLine, type FolderRow, type PillRow, type Row } from './thread-groups';
+import { folderPlaces, groupThread, pathsToThreadItems, plural, rowKey, rowTransferId, savedLine, type FolderRow, type PillRow, type Row } from './thread-groups';
 
 /** A staged folder. With `list` (paths below the folder) the review sheet shows its tree. */
 export type StagedFolder = { files: number; bytes: number; list?: { path: string; size: number }[] };
@@ -55,12 +55,13 @@ const REFETCH_ON: ReadonlySet<DaakEvent['type']> = new Set<DaakEvent['type']>([
 ]);
 
 const base = (p: string): string => p.split(/[\\/]/).pop() ?? p;
+/** The review sheet value for the loose list. A staged path is never empty. */
+const LOOSE = '';
 /** Splits a file name into the stem and the extension. A leading dot is not an extension. */
 export const splitExt = (name: string): [string, string] => {
   const i = name.lastIndexOf('.');
   return i <= 0 ? [name, ''] : [name.slice(0, i), name.slice(i)];
 };
-const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
 const errText = (e: unknown, fallback: string): string => (e instanceof Error ? e.message : fallback);
 
 /**
@@ -322,6 +323,7 @@ export function ThreadScreen({
   folderStats,
   discardPickedCopy,
   pickLabel = 'Add files',
+  addMenu = 'sheet',
   media,
   albums,
   batch,
@@ -364,6 +366,12 @@ export function ThreadScreen({
   discardPickedCopy?: (path: string) => Promise<void>;
   /** The label of the add button when there is no folder menu. */
   pickLabel?: string;
+  /**
+   * The Add menu kind. `sheet` (the phones): the bottom sheet. `popover`
+   * (macOS, design add-sheet.html "5 · Mac menu"): a small panel next to the
+   * add button. The host chooses, so this screen has no platform check.
+   */
+  addMenu?: 'sheet' | 'popover';
   /** The photo picker. When it is set, the add menu has a Photos or Videos row. */
   media?: MediaHost;
   /**
@@ -400,7 +408,9 @@ export function ThreadScreen({
   const [sending, setSending] = useState(false);
   const [result, setResult] = useState<Result>(null);
   const [stopFor, setStopFor] = useState<string | null>(null);
-  const [reviewing, setReviewing] = useState(false);
+  // What the review sheet shows: LOOSE (the loose files and photos, from the
+  // pill) or the path of one staged folder (from its chip). null: closed.
+  const [review, setReview] = useState<string | null>(null);
   const [sizes, setSizes] = useState<Record<string, number | null>>({});
   const [folderKey, setFolderKey] = useState<string | null>(null);
   // The open pills (`PillRow.key`) for this screen session. A pill starts
@@ -408,9 +418,22 @@ export function ThreadScreen({
   const [openPills, setOpenPills] = useState<ReadonlySet<string>>(() => new Set());
   // The staged folders: path to file count and size.
   const [folders, setFolders] = useState<Record<string, StagedFolder>>({});
-  // The listed folder whose tree the review sheet shows. null = the first one. '' = none.
-  const [reviewOpen, setReviewOpen] = useState<string | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
+  // The popover place in the screen. The first value shows until the measure answers.
+  const [popAt, setPopAt] = useState({ left: 12, bottom: 72, arrow: 17 });
+  const rootRef = useRef<View>(null);
+  const anchorRef = useRef<View>(null);
+  const popRef = useRef<View>(null);
+  // The popover takes the key focus, so Escape reaches it on macOS. Best effort:
+  // a host with no imperative focus keeps the outside click only.
+  useEffect(() => {
+    if (addMenu !== 'popover' || !menuOpen) return;
+    try {
+      (popRef.current as unknown as { focus?: () => void } | null)?.focus?.();
+    } catch {
+      // See above.
+    }
+  }, [addMenu, menuOpen]);
   const [albumsOpen, setAlbumsOpen] = useState(false);
   const [preparing, setPreparing] = useState(false);
   const [pickError, setPickError] = useState<string | null>(null);
@@ -630,17 +653,11 @@ export function ThreadScreen({
   const name = device ? deviceLabel(device) : 'this device';
   const canSend = device != null && (files.length > 0 || mediaRefs.length > 0 || text.trim() !== '') && !sending && !preparing;
 
-  // The review state ends when nothing staged is left. Staging again then shows the chip.
-  const stagedCount = files.length + mediaRefs.length;
-  useEffect(() => {
-    if (stagedCount === 0) setReviewing(false);
-  }, [stagedCount]);
-
   const fileSizes = actions?.fileSizes;
   // Sizes load while the review sheet is open, once for each path that has no size yet.
   // A rejected call records `null` for the paths, so the effect does not ask again.
   useEffect(() => {
-    if (!reviewing || !fileSizes) return undefined;
+    if (review === null || !fileSizes) return undefined;
     const missing = files.filter((p) => !(p in sizes) && !(p in folders));
     if (missing.length === 0) return undefined;
     let live = true;
@@ -654,18 +671,7 @@ export function ThreadScreen({
     };
     fileSizes(missing).then(record, () => record(null));
     return () => { live = false; };
-  }, [reviewing, files, fileSizes, sizes, folders]);
-
-  const sizeOf = (p: string): number | null => folders[p]?.bytes ?? (typeof sizes[p] === 'number' ? (sizes[p] as number) : null);
-  // A photo with no size makes the total unknown. The sheet then shows no total.
-  const allKnown = stagedCount > 0 && files.every((p) => sizeOf(p) !== null) && mediaRefs.every((r) => typeof r.size === 'number');
-  const total = allKnown
-    ? humanBytes(files.reduce((a, p) => a + (sizeOf(p) as number), 0) + mediaRefs.reduce((a, r) => a + (r.size as number), 0))
-    : '';
-  // A folder is not a file, so a list with a folder counts items (design `#cd-files-list`).
-  const staged = Object.keys(folders).some((p) => files.includes(p))
-    ? plural(stagedCount, 'item', 'items')
-    : plural(stagedCount, 'file', 'files');
+  }, [review, files, fileSizes, sizes, folders]);
 
   // The loose files and the photos and videos: every staged item that is not a folder.
   // The review sheet lists them as minimal sent items in the folder tree, so the list is virtual.
@@ -695,12 +701,26 @@ export function ThreadScreen({
   }, [files, folders, mediaRefs, sizes]);
   const folded = loose.items.length > MAX_CHIPS;
 
-  // The staged folders with a file list, and the one whose tree the review sheet shows.
-  const listed = files.filter((p) => folders[p]?.list !== undefined);
-  const openPath = reviewOpen === '' ? '' : reviewOpen !== null && listed.includes(reviewOpen) ? reviewOpen : listed[0];
-  // The listed folder whose tree shows. With 1 listed folder, its tree always shows.
-  const treePath = listed.length === 1 ? listed[0] : listed.find((p) => p === openPath);
-  const heights = reviewHeights(windowHeight, treePath !== undefined, loose.items.length > 0);
+  // The review sheet (design add-sheet.html "4 · Folder review"). It shows the
+  // loose list, or one folder. It ends when that part is empty or removed, so
+  // staging again shows the chip and does not open the sheet.
+  const reviewDir = review !== null && review !== LOOSE && files.includes(review) ? folders[review] : undefined;
+  const reviewShown = review === LOOSE ? loose.items.length > 0 : reviewDir !== undefined;
+  useEffect(() => {
+    if (review !== null && !reviewShown) setReview(null);
+  }, [review, reviewShown]);
+  const dirItems = useMemo(
+    () => (reviewDir?.list !== undefined && review !== null ? pathsToThreadItems(reviewDir.list, review) : null),
+    [reviewDir, review],
+  );
+  const heights = reviewHeights(windowHeight, dirItems !== null, review === LOOSE);
+  // The head: the count and the total of the loose list, or the folder name and "N files · size".
+  // A photo or a file with no size makes the total unknown. The head then shows no total.
+  const looseKnown = loose.items.every((i) => typeof i.size === 'number');
+  const reviewTitle = review === LOOSE ? plural(loose.items.length, 'file', 'files') : review !== null ? base(review) : '';
+  const reviewSub = review === LOOSE
+    ? (looseKnown ? humanBytes(loose.items.reduce((a, i) => a + (i.size as number), 0)) : '')
+    : reviewDir !== undefined ? [plural(reviewDir.files, 'file', 'files'), humanBytes(reviewDir.bytes)].filter(Boolean).join(' · ') : '';
 
   // Marks each path that is a folder. A path that is not a folder gets no entry.
   const measure = async (paths: string[]) => {
@@ -731,6 +751,19 @@ export function ThreadScreen({
       return next;
     });
     discard(p);
+  };
+
+  // Opens the Add menu. The popover sits above the add button: the measure
+  // gives the place of the button in the screen.
+  const openMenu = () => {
+    Keyboard.dismiss();
+    setMenuOpen(true);
+    if (addMenu !== 'popover') return;
+    anchorRef.current?.measureInWindow((x, y, w) => {
+      rootRef.current?.measureInWindow((rx, ry, _rw, rh) => {
+        if (alive.current) setPopAt({ left: x - rx, bottom: rh - (y - ry) + 6, arrow: Math.max(8, w / 2 - 5) });
+      });
+    });
   };
 
   const pick = () => {
@@ -1085,28 +1118,11 @@ export function ThreadScreen({
     );
   }
 
-  // A listed folder in the review sheet. With 2 or more listed folders, a tap on the name opens or shuts its tree.
-  const reviewFolder = (p: string, open: boolean) => (
-    <FolderReview
-      key={p}
-      name={base(p)}
-      count={folders[p].files}
-      bytes={folders[p].bytes}
-      files={folders[p].list}
-      root={p}
-      thumb={thumb}
-      maxHeight={heights.tree}
-      open={open}
-      onToggle={listed.length > 1 ? () => setReviewOpen(open ? '' : p) : undefined}
-      action={<Btn label="Remove" accessibilityLabel={`Remove ${base(p)}`} size="sm" variant="quiet" testID={`review-remove-${base(p)}`} onPress={() => remove(p)} />}
-    />
-  );
-
   // A folder chip has two targets: the name opens the review sheet, the x removes the folder.
   const folderChip = (p: string) => (
     <View key={p} style={ui.chip}>
       <Pressable
-        onPress={() => { Keyboard.dismiss(); setReviewing(true); }}
+        onPress={() => { Keyboard.dismiss(); setReview(p); }}
         accessibilityRole="button"
         accessibilityLabel={`Review ${base(p)}`}
         testID={`open-${base(p)}`}
@@ -1131,6 +1147,15 @@ export function ThreadScreen({
   const removeMedia = (r: MediaRef) => {
     setMediaRefs((cur) => cur.filter((x) => x.token !== r.token));
     release([r.token]);
+  };
+
+  // Remove in the foot of the loose list: every loose file and photo goes.
+  // The photos give back their access, as the chip does. A folder stays.
+  const removeAllLoose = () => {
+    files.filter((p) => !folders[p]).forEach(remove);
+    const tokens = mediaRefs.map((r) => r.token);
+    setMediaRefs([]);
+    release(tokens);
   };
 
   // The Remove button of one loose row in the review sheet.
@@ -1355,8 +1380,34 @@ export function ThreadScreen({
     }
   };
 
+  // The rows of the Add menu. The sheet and the popover show the same rows.
+  // The host capability picks the rows: iOS and macOS give the merged picker
+  // (2 rows), Android gives Files and Folder (3 rows).
+  const menuRows = (compact: boolean) => (
+    <>
+      {/* With album access the row opens the album picker. It asks for access first,
+          and its link "Choose individual photos instead" opens the system picker. */}
+      {media ? <MenuRow compact={compact} icon="photo" title="Photos or Videos" sub="From your library" onPress={canAlbums ? openAlbums : pickMedia} testID="pick-menu-photos" /> : null}
+      {pickFilesOrFolders ? (
+        <MenuRow compact={compact} icon="folder" title="Files or Folders" sub="Pick anything" onPress={pickAnything} testID="pick-menu-anything" />
+      ) : (
+        <>
+          {onPickFiles ? <MenuRow compact={compact} icon="file" title="Files" sub="Pick one or more files" onPress={pick} testID="pick-menu-files" /> : null}
+          {onPickFolder ? <MenuRow compact={compact} icon="folder" title="Folder" sub="Send a whole folder" onPress={pickFolder} testID="pick-menu-folder" /> : null}
+        </>
+      )}
+    </>
+  );
+
+  // react-native-macos key events: the popover View takes Escape. iOS and
+  // Android ignore these two props. They are not in the react-native types.
+  const escapeKeys = {
+    keyDownEvents: [{ key: 'Escape' }],
+    onKeyDown: (e: { nativeEvent: { key: string } }) => { if (e.nativeEvent.key === 'Escape') setMenuOpen(false); },
+  } as object;
+
   return (
-    <View style={ui.screen}>
+    <View style={ui.screen} ref={rootRef}>
       {header}
       <ScrollView
         ref={scroller}
@@ -1483,7 +1534,7 @@ export function ThreadScreen({
                 <>
                   {/* Design thread-previews.html: one pill with an expand arrow. A tap lists the items. */}
                   <Pressable
-                    onPress={() => { Keyboard.dismiss(); setReviewing(true); }}
+                    onPress={() => { Keyboard.dismiss(); setReview(LOOSE); }}
                     accessibilityRole="button"
                     accessibilityLabel={`Review ${plural(loose.items.length, 'file', 'files')}`}
                     testID="files-review"
@@ -1527,7 +1578,8 @@ export function ThreadScreen({
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="Add files or folders"
-              onPress={() => { Keyboard.dismiss(); setMenuOpen(true); }}
+              ref={anchorRef}
+              onPress={openMenu}
               disabled={sending}
               testID="pick-files"
               style={({ pressed }) => [ui.btn, ui.btnQuiet, ui.addIcon, pressed ? ui.pressed : null]}
@@ -1551,63 +1603,95 @@ export function ThreadScreen({
       </View>
       </ComposerWrap>
 
-      {/* Design add-sheet.html: the host capability picks the rows. iOS and macOS
-          give the merged picker: 2 rows. Android gives Files and Folder: 3 rows. */}
-      <Sheet open={menuOpen} variant="plain" title="Add" onClose={() => setMenuOpen(false)}>
-        {/* `.rowbtn + .rowbtn { margin-top: 2px }`. */}
-        <View style={{ gap: 2 }} testID="pick-menu-rows">
-          {/* With album access the row opens the album picker. It asks for access first,
-              and its link "Choose individual photos instead" opens the system picker. */}
-          {media ? <MenuRow icon="photo" title="Photos or Videos" sub="From your library" onPress={canAlbums ? openAlbums : pickMedia} testID="pick-menu-photos" /> : null}
-          {pickFilesOrFolders ? (
-            <MenuRow icon="folder" title="Files or Folders" sub="Pick anything" onPress={pickAnything} testID="pick-menu-anything" />
-          ) : (
-            <>
-              {onPickFiles ? <MenuRow icon="file" title="Files" sub="Pick one or more files" onPress={pick} testID="pick-menu-files" /> : null}
-              {onPickFolder ? <MenuRow icon="folder" title="Folder" sub="Send a whole folder" onPress={pickFolder} testID="pick-menu-folder" /> : null}
-            </>
-          )}
-        </View>
-      </Sheet>
+      {addMenu === 'sheet' ? (
+        <Sheet open={menuOpen} variant="plain" title="Add" onClose={() => setMenuOpen(false)}>
+          {/* `.rowbtn + .rowbtn { margin-top: 2px }`. */}
+          <View style={{ gap: 2 }} testID="pick-menu-rows">{menuRows(false)}</View>
+        </Sheet>
+      ) : null}
 
-      <Sheet
-        open={reviewing && stagedCount > 0}
-        title={staged + (total !== '' ? ` · ${total}` : '')}
-        onClose={() => setReviewing(false)}
-        actions={<Btn label="Done" variant="quiet" block onPress={() => setReviewing(false)} testID="files-review-done" />}
-      >
-        {/* The loose files and photos list as a folder lists its files: a virtual list with
-            the preview, the name, the size, and a Remove button for each row. */}
-        {loose.items.length > 0 ? (
-          <FileTree items={loose.items} maxHeight={heights.loose} thumb={thumb} trail={removeLoose} />
-        ) : null}
-        {/* One height budget: the folder rows and the shut folder headers scroll in one list.
-            The two virtual lists are outside it, because a virtual list must not be inside a ScrollView. */}
-        <ScrollView testID="review-scroll" style={{ maxHeight: heights.scroll }} keyboardShouldPersistTaps="handled">
-          <View style={ui.list}>
-            {files.filter((p) => folders[p] !== undefined && folders[p].list === undefined).map((p) => (
-              // A folder is one row. The sheet does not list its files.
-              <View key={p} style={ui.listRow}>
-                <View style={ui.fill}>
-                  <Text style={ui.rowTitle} numberOfLines={1} ellipsizeMode="middle">{base(p)}</Text>
-                  <Text style={ui.rowSub}>
-                    {[plural(folders[p].files, 'file', 'files'), humanBytes(folders[p].bytes)].filter(Boolean).join(' · ')}
-                  </Text>
-                </View>
-                <Btn
-                  label="Remove"
-                  accessibilityLabel={`Remove ${base(p)}`}
-                  size="sm"
-                  variant="quiet"
-                  testID={`review-remove-${base(p)}`}
-                  onPress={() => remove(p)}
-                />
-              </View>
-            ))}
+      {/* Design add-sheet.html "5 · Mac menu" (`.pop`): a panel next to the add
+          button. A click outside or Escape closes it. Not a Modal: see Sheet.tsx. */}
+      {addMenu === 'popover' && menuOpen ? (
+        <>
+          <Pressable
+            testID="add-popover-outside"
+            accessibilityLabel="Close menu"
+            style={StyleSheet.absoluteFill}
+            onPress={() => setMenuOpen(false)}
+          />
+          <View
+            ref={popRef}
+            testID="add-popover"
+            accessibilityRole="menu"
+            focusable
+            style={[pop.box, { left: popAt.left, bottom: popAt.bottom }]}
+            {...escapeKeys}
+          >
+            {menuRows(true)}
+            {/* `.pop::before`: the 10 pt arrow. It points down to the add button. */}
+            <View pointerEvents="none" style={[pop.arrow, { left: popAt.arrow }]} />
           </View>
-          {listed.filter((p) => p !== treePath).map((p) => reviewFolder(p, false))}
-        </ScrollView>
-        {treePath !== undefined ? reviewFolder(treePath, true) : null}
+        </>
+      ) : null}
+
+      {/* Design add-sheet.html "4 · Folder review": a head, the tree, and a Remove and Send foot. */}
+      <Sheet open={reviewShown} variant="plain" onClose={() => setReview(null)}>
+        <View style={rv.head} testID="review-head">
+          <View style={ui.iconTile} testID="review-tile">
+            {review === LOOSE ? <FileIcon testID="review-icon-file" /> : <FolderIcon testID="review-icon-folder" />}
+          </View>
+          <View style={ui.fill}>
+            <Text style={rv.title} accessibilityRole="header" numberOfLines={1} ellipsizeMode="middle">{reviewTitle}</Text>
+            {reviewSub !== '' ? <Text style={rv.sub} numberOfLines={1} testID="review-sub">{reviewSub}</Text> : null}
+          </View>
+        </View>
+        {review === LOOSE ? (
+          // The loose files and photos list as a folder lists its files: a virtual list with
+          // the preview, the name, the size, and a Remove button for each row.
+          <View style={rv.tree}>
+            <FileTree items={loose.items} maxHeight={heights.loose} thumb={thumb} trail={removeLoose} />
+          </View>
+        ) : reviewDir !== undefined && dirItems !== null ? (
+          <View style={rv.tree}>
+            {reviewDir.list !== undefined && reviewDir.list.length < reviewDir.files ? (
+              <Text style={ui.rowSub} numberOfLines={1}>{`Showing the first ${reviewDir.list.length} of ${reviewDir.files} files`}</Text>
+            ) : null}
+            <FileTree items={dirItems} maxHeight={heights.tree} thumb={thumb} />
+          </View>
+        ) : null}
+        {/* `.rv-foot`: two equal buttons. */}
+        <View style={rv.foot} testID="review-foot">
+          {review === LOOSE ? (
+            <Btn
+              label="Remove"
+              accessibilityLabel={`Remove ${reviewTitle}`}
+              variant="quiet"
+              style={rv.btn}
+              disabled={sending && mediaRefs.length > 0}
+              testID="files-review-remove"
+              onPress={removeAllLoose}
+            />
+          ) : (
+            <Btn
+              label="Remove"
+              accessibilityLabel={`Remove ${reviewTitle}`}
+              variant="quiet"
+              style={rv.btn}
+              testID={`review-remove-${reviewTitle}`}
+              onPress={() => { if (review !== null) remove(review); }}
+            />
+          )}
+          {/* The composer Send: the same path and the same disabled state. */}
+          <Btn
+            label="Send"
+            variant="primary"
+            style={rv.btn}
+            disabled={!canSend}
+            testID="files-review-send"
+            onPress={() => { setReview(null); void submit(); }}
+          />
+        </View>
       </Sheet>
 
       {openFolder !== undefined ? (
@@ -1672,37 +1756,92 @@ const CLIP_STROKE = 1.75;
 
 const MENU_ICONS = { photo: PhotoIcon, file: FileIcon, folder: FolderIcon };
 
-/** One row of the Add sheet (design add-sheet.html `.rowbtn`): an icon tile, a title, a line below it, and a chevron. */
-function MenuRow({ icon, title, sub, onPress, testID }: {
+/**
+ * One row of the Add menu: an icon tile, a title, and a line below it. The
+ * sheet row (design add-sheet.html `.rowbtn`) has a chevron. The `compact`
+ * popover row (`.mrow`) is smaller and has no chevron.
+ */
+function MenuRow({ icon, title, sub, onPress, testID, compact = false }: {
   icon: keyof typeof MENU_ICONS;
   title: string;
   sub: string;
   onPress: () => void;
   testID: string;
+  compact?: boolean;
 }) {
   const Icon = MENU_ICONS[icon];
   return (
     <Pressable
-      accessibilityRole="button"
+      accessibilityRole={compact ? 'menuitem' : 'button'}
       accessibilityLabel={title}
       accessibilityHint={sub}
       onPress={onPress}
       testID={testID}
-      // `.rowbtn`: 8 padding on each side. `.rowbtn:hover`: a 0.04 wash, not a fade.
-      style={({ pressed }) => [ui.row, { minHeight: 64, padding: 8, borderRadius: radius.md }, pressed ? { backgroundColor: colors.hover } : null]}
+      // `.rowbtn`: 8 padding on each side. `.mrow`: 6 by 8, 48 high, radius 6.
+      // The hover state is a 0.04 wash, not a fade.
+      style={({ pressed }) => [
+        ui.row,
+        compact ? pop.row : { minHeight: 64, padding: 8, borderRadius: radius.md },
+        pressed ? { backgroundColor: colors.hover } : null,
+      ]}
     >
-      <View style={ui.iconTile}>
-        <Icon testID={`menu-icon-${icon}`} />
+      <View style={[ui.iconTile, compact ? pop.tile : null]} testID={`${testID}-tile`}>
+        <Icon size={compact ? 18 : undefined} testID={`menu-icon-${icon}`} />
       </View>
       {/* `.row-main` is a grid with no gap. */}
       <View style={[ui.rowMain, { gap: 0 }]} testID={`${testID}-main`}>
-        <Text style={ui.rowTitle}>{title}</Text>
-        <Text style={ui.rowSub}>{sub}</Text>
+        <Text style={[ui.rowTitle, compact ? pop.title : null]}>{title}</Text>
+        <Text style={[ui.rowSub, compact ? pop.sub : null]}>{sub}</Text>
       </View>
-      <ChevronRightIcon testID="menu-chevron" />
+      {compact ? null : <ChevronRightIcon testID="menu-chevron" />}
     </Pressable>
   );
 }
+
+// Design add-sheet.html "5 · Mac menu": `.pop`, `.pop::before`, `.mrow`, and `.mrow .ico-tile`.
+const pop = StyleSheet.create({
+  box: {
+    position: 'absolute',
+    width: 244,
+    padding: 6,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: radius.md,
+    backgroundColor: colors.bg,
+    // `box-shadow: 0 12px 32px rgba(0,0,0,.28)`.
+    shadowColor: '#000',
+    shadowOpacity: 0.28,
+    shadowRadius: 16,
+    shadowOffset: { width: 0, height: 12 },
+    elevation: 8,
+  },
+  arrow: {
+    position: 'absolute',
+    bottom: -6,
+    width: 10,
+    height: 10,
+    backgroundColor: colors.bg,
+    borderRightWidth: 1,
+    borderBottomWidth: 1,
+    borderColor: colors.border,
+    transform: [{ rotate: '45deg' }],
+  },
+  row: { minHeight: 48, paddingVertical: 6, paddingHorizontal: 8, borderRadius: radius.sm, gap: 12 },
+  tile: { width: 32, height: 32, borderRadius: radius.sm },
+  // `.mrow .row-t` 14 px (line height 1.3) and `.mrow .row-s` 12 px (line height 1.35).
+  title: { fontSize: 14, lineHeight: 18.2 },
+  sub: { fontSize: 12, lineHeight: 16.2 },
+});
+
+// Design add-sheet.html "4 · Folder review": `.rv-head`, `.rv-t`, `.rv-s`, `.tree`, and `.rv-foot`.
+const rv = StyleSheet.create({
+  head: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingTop: 8, paddingBottom: 12 },
+  title: { fontSize: 18, fontWeight: '600', lineHeight: 22.5, color: colors.fg },
+  sub: { fontSize: 14, lineHeight: 21, color: colors.muted },
+  tree: { borderTopWidth: 1, borderTopColor: colors.border, marginHorizontal: -8, paddingHorizontal: 8, paddingBottom: 8 },
+  foot: { flexDirection: 'row', gap: 12, paddingTop: 12, borderTopWidth: 1, borderTopColor: colors.border },
+  btn: { flex: 1 },
+});
 
 /** The paperclip of the add button on a phone. */
 function PaperclipIcon({ color = colors.fg }: { color?: string }) {

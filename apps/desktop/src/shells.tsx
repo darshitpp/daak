@@ -253,6 +253,8 @@ export function DaakDashboardShell({ engine, runtime }: {
           // Deletes only the photo copies that the media host made.
           discardPickedCopy={desktopDiscardPickedCopy}
           pickLabel="Add files or folders"
+          // Design add-sheet.html "5 · Mac menu": the Add menu is a popover, not a sheet.
+          addMenu="popover"
           folderStats={folderStats}
           // Thumbnails of received photos and videos (RNShare.mm makeThumbnail).
           makeThumbnail={makeThumbnail}

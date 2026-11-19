@@ -132,6 +132,14 @@ describe('the desktop shell hands the picker to the composer', () => {
     expect(dashboard).not.toMatch(/onPickFolder=/);
   });
 
+  // Wave 4: the Mac Add menu is the popover of add-sheet.html "5 · Mac menu".
+  // The popover root has no composer, so only the dashboard asks for it.
+  it('asks the composer for the Add popover', () => {
+    expect(dashboard).toMatch(/addMenu="popover"/);
+    expect(dashboard.match(/addMenu=/g)?.length ?? 0).toBe(1);
+    expect(componentSource('DaakPopoverShell')).not.toMatch(/addMenu=/);
+  });
+
   // Task 9b: macOS thumbnails go through DaakSystemShare. The thumbnail module
   // reads the registry with `get`, so it never loads the @daak/rn-share barrel.
   it('passes makeThumbnail from the deep platform import to the dashboard', () => {

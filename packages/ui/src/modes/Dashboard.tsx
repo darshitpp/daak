@@ -24,7 +24,7 @@ import { ui } from '../theme';
  * so nothing here reads it) only so the host's re-render on store changes still
  * lands. ponytail: drop the prop once nothing reads it.
  */
-export function Dashboard({ state, engine, peerDeviceId, onPickFiles, inboxActions, pair, alert, alertRouteToken, settingsRouteToken, onCheckConnection, onUnpair, downloadFolder, photos, deviceNoun, windowChrome, keyboardAvoiding, settingsHost, initialFiles, initialShareToken, onShareSend, onCancelShare, onPickFolder, pickFilesOrFolders, folderStats, discardPickedCopy, pickLabel, media, batch, makeThumbnail }: {
+export function Dashboard({ state, engine, peerDeviceId, onPickFiles, inboxActions, pair, alert, alertRouteToken, settingsRouteToken, onCheckConnection, onUnpair, downloadFolder, photos, deviceNoun, windowChrome, keyboardAvoiding, settingsHost, initialFiles, initialShareToken, onShareSend, onCancelShare, onPickFolder, pickFilesOrFolders, folderStats, discardPickedCopy, pickLabel, addMenu, media, batch, makeThumbnail }: {
   state: UiState; engine: DaakEngine; peerDeviceId?: string;
   onPickFiles?: () => Promise<string[]>;
   inboxActions?: InboxActions;
@@ -68,6 +68,8 @@ export function Dashboard({ state, engine, peerDeviceId, onPickFiles, inboxActio
   discardPickedCopy?: (path: string) => Promise<void>;
   /** The label of the add button when there is no folder menu. macOS sets `Add files or folders`. */
   pickLabel?: string;
+  /** The Add menu kind. `popover` (macOS): a small panel next to the add button. Default: the bottom sheet. */
+  addMenu?: 'sheet' | 'popover';
   media?: MediaHost;
   /** The state of a large send. Absent when the host has no batch driver. */
   batch?: BatchHost;
@@ -87,6 +89,7 @@ export function Dashboard({ state, engine, peerDeviceId, onPickFiles, inboxActio
           folderStats={folderStats}
           discardPickedCopy={discardPickedCopy}
           pickLabel={pickLabel}
+          addMenu={addMenu}
           media={media}
             batch={batch}
           makeThumbnail={makeThumbnail}

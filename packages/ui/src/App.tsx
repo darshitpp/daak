@@ -29,7 +29,7 @@ import { Dashboard } from './modes/Dashboard';
  * (prototype: pick a device, pick a file, send), so it takes the same picker and
  * the same engine rather than rendering a Send button wired to nothing.
  */
-export function DaakUiApp({ mode, engine, runtime, onExpand = () => {}, peerDeviceId, onPickFiles, inboxActions, pair, alert, alertRouteToken, settingsRouteToken, onCheckConnection, onUnpair, downloadFolder, photos, deviceNoun, windowChrome, keyboardAvoiding, toastBottomOffset, toastLayout, settingsHost, initialFiles, initialShareToken, onShareSend, onCancelShare, onPickFolder, pickFilesOrFolders, folderStats, discardPickedCopy, pickLabel, media, batch, makeThumbnail }: {
+export function DaakUiApp({ mode, engine, runtime, onExpand = () => {}, peerDeviceId, onPickFiles, inboxActions, pair, alert, alertRouteToken, settingsRouteToken, onCheckConnection, onUnpair, downloadFolder, photos, deviceNoun, windowChrome, keyboardAvoiding, toastBottomOffset, toastLayout, settingsHost, initialFiles, initialShareToken, onShareSend, onCancelShare, onPickFolder, pickFilesOrFolders, folderStats, discardPickedCopy, pickLabel, addMenu, media, batch, makeThumbnail }: {
   mode: AppMode;
   engine: DaakEngine;
   runtime: UiRuntime;
@@ -91,6 +91,8 @@ export function DaakUiApp({ mode, engine, runtime, onExpand = () => {}, peerDevi
   discardPickedCopy?: (path: string) => Promise<void>;
   /** The label of the add button when there is no folder menu. macOS sets `Add files or folders`. */
   pickLabel?: string;
+  /** The Add menu kind. `popover` (macOS): a small panel next to the add button. Default: the bottom sheet. */
+  addMenu?: 'sheet' | 'popover';
   media?: MediaHost;
   /** The state of a large send. Absent when the host has no batch driver. */
   batch?: BatchHost;
@@ -132,6 +134,7 @@ export function DaakUiApp({ mode, engine, runtime, onExpand = () => {}, peerDevi
             folderStats={folderStats}
             discardPickedCopy={discardPickedCopy}
             pickLabel={pickLabel}
+            addMenu={addMenu}
             media={media}
             batch={batch}
             makeThumbnail={makeThumbnail}

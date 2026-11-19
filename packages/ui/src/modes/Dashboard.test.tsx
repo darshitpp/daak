@@ -107,6 +107,24 @@ describe('Dashboard (window mode)', () => {
     expect(await screen.findByText('album · 3 files')).toBeTruthy();
   });
 
+  // Wave 4: the macOS host asks for the Add popover. The prop reaches the thread.
+  it('hands the add menu kind to the thread', async () => {
+    const { engine } = spyEngine();
+    await renderAsync(
+      <Dashboard
+        state={initialUiState}
+        engine={engine}
+        peerDeviceId={peer.deviceId}
+        pickFilesOrFolders={async () => null}
+        media={{ pick: async () => [], materialize: async (t: string) => t, fits: async () => true }}
+        addMenu="popover"
+      />,
+    );
+    await fireEventAsync.press(await screen.findByLabelText('Add files or folders'));
+    expect(screen.getByTestId('add-popover')).toBeTruthy();
+    expect(screen.queryByTestId('sheet-grab')).toBeNull();
+  });
+
   it('hands the folder picker to the thread', async () => {
     const { engine } = spyEngine();
     const onPickFolder = jest.fn(async () => '/c/daak-send/U/album');
