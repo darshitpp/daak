@@ -679,6 +679,12 @@ RCT_EXPORT_METHOD(pickMedia : (RCTPromiseResolveBlock)resolve reject : (RCTPromi
     };
     picker.delegate = pick;
     _mediaPick = pick;
+    // A sheet takes its size from preferredContentSize, and PHPickerViewController
+    // reports a tiny one. Size it from the window with a floor, so a small window
+    // still gets a usable picker (device test 2026-11-19).
+    NSSize room = window.contentLayoutRect.size;
+    picker.preferredContentSize = NSMakeSize(MAX(480.0, MIN(900.0, room.width - 80.0)),
+                                             MAX(360.0, MIN(680.0, room.height - 80.0)));
     [host presentViewControllerAsSheet:picker];
   } else {
     reject(@"E_PICK", @"the media picker needs macOS 13", nil);
