@@ -128,16 +128,25 @@ describe('the macOS PHPicker native source', () => {
     expect(spec).toMatch(/discardPickedCopy\?\(path: string\): Promise<void>;/);
   });
 
-  it('gives the picker a real size before it presents the sheet', () => {
-    // A sheet takes its size from preferredContentSize. PHPickerViewController
-    // reports a tiny one, so the user saw a very small window (device test 2026-11-19).
+  it('shows the picker in a window with its own size, because the system sheet ignores preferredContentSize', () => {
+    // Device test 2026-11-19: with presentViewControllerAsSheet and a preferredContentSize
+    // the picker still opened at about 170 x 115 pt. An own NSWindow with setContentSize wins.
     const body = objcMethod('pickMedia');
-    const size = body.indexOf('preferredContentSize');
-    const present = body.indexOf('presentViewControllerAsSheet');
-    expect(size).toBeGreaterThan(-1);
-    expect(present).toBeGreaterThan(size);
+    expect(body).not.toMatch(/presentViewControllerAsSheet/);
+    expect(body).toMatch(/beginSheet:/);
+    expect(body).toMatch(/setContentSize:/);
+    expect(body).toMatch(/contentMinSize/);
     // The size follows the window and has a floor, so a small window still gets a usable picker.
-    expect(body).toMatch(/MIN\(|MAX\(/);
+    expect(body).toMatch(/MIN\(/);
+    expect(body).toMatch(/MAX\(/);
+  });
+
+  it('closes the picker window on a pick and on a cancel', () => {
+    const at = share.indexOf('didFinishPicking');
+    const end = share.indexOf('self.resolve = nil', at);
+    const head = share.slice(at, end);
+    expect(head).toMatch(/endSheet:/);
+    expect(head).not.toMatch(/dismissViewController/);
   });
 
   it('uses PHPickerViewController for images and videos and caps the count at 8000', () => {

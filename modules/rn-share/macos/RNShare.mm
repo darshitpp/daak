@@ -408,6 +408,8 @@ static BOOL DaakLoadNotDownloaded(NSError *error) {
 API_AVAILABLE(macos(13.0))
 @interface DaakMediaPick : NSObject <PHPickerViewControllerDelegate>
 @property(nonatomic, strong, nullable) PHPickerViewController *picker;
+// The window that shows the picker as a sheet. Closed in didFinishPicking.
+@property(nonatomic, strong, nullable) NSWindow *sheet;
 @property(nonatomic, copy, nullable) RCTPromiseResolveBlock resolve;
 @property(nonatomic, copy, nullable) RCTPromiseRejectBlock reject;
 @property(nonatomic, copy, nullable) void (^onEnd)(DaakMediaPick *pick);
@@ -417,7 +419,9 @@ API_AVAILABLE(macos(13.0))
 
 // The system calls this on the main thread for a pick and for a cancel.
 - (void)picker:(PHPickerViewController *)picker didFinishPicking:(NSArray<PHPickerResult *> *)results {
-  if (picker.presentingViewController != nil) [picker.presentingViewController dismissViewController:picker];
+  NSWindow *sheet = self.sheet;
+  self.sheet = nil;
+  if (sheet != nil && sheet.sheetParent != nil) [sheet.sheetParent endSheet:sheet];
   RCTPromiseResolveBlock resolve = self.resolve;
   RCTPromiseRejectBlock reject = self.reject;
   self.resolve = nil;
@@ -642,7 +646,7 @@ RCT_EXPORT_METHOD(pickMedia : (RCTPromiseResolveBlock)resolve reject : (RCTPromi
   if (@available(macOS 13.0, *)) {
     DaakMediaPick *open = _mediaPick;
     if (open != nil) {
-      if (open.picker.presentingViewController != nil) {
+      if (open.sheet.sheetParent != nil) {
         reject(@"E_PICK_BUSY", @"a pick is open", nil);
         return;
       }
@@ -656,8 +660,7 @@ RCT_EXPORT_METHOD(pickMedia : (RCTPromiseResolveBlock)resolve reject : (RCTPromi
     }
     // The dashboard window shows the composer. The popover has no media row.
     NSWindow *window = NSApp.mainWindow ?: NSApp.keyWindow;
-    NSViewController *host = window.isVisible ? window.contentViewController : nil;
-    if (host == nil) {
+    if (window == nil || !window.isVisible) {
       reject(@"E_NO_WINDOW", @"no visible window for the media picker", nil);
       return;
     }
@@ -679,13 +682,18 @@ RCT_EXPORT_METHOD(pickMedia : (RCTPromiseResolveBlock)resolve reject : (RCTPromi
     };
     picker.delegate = pick;
     _mediaPick = pick;
-    // A sheet takes its size from preferredContentSize, and PHPickerViewController
-    // reports a tiny one. Size it from the window with a floor, so a small window
-    // still gets a usable picker (device test 2026-11-19).
+    // The system sheet ignores preferredContentSize: the picker opened at about
+    // 170 x 115 pt (device test 2026-11-19). An own window with its own content
+    // size wins. The size follows the app window and has a floor.
     NSSize room = window.contentLayoutRect.size;
-    picker.preferredContentSize = NSMakeSize(MAX(480.0, MIN(900.0, room.width - 80.0)),
-                                             MAX(360.0, MIN(680.0, room.height - 80.0)));
-    [host presentViewControllerAsSheet:picker];
+    NSSize size = NSMakeSize(MAX(480.0, MIN(900.0, room.width - 80.0)),
+                             MAX(360.0, MIN(680.0, room.height - 80.0)));
+    NSWindow *sheet = [NSWindow windowWithContentViewController:picker];
+    sheet.styleMask = NSWindowStyleMaskTitled | NSWindowStyleMaskResizable;
+    sheet.contentMinSize = NSMakeSize(480.0, 360.0);
+    [sheet setContentSize:size];
+    pick.sheet = sheet;
+    [window beginSheet:sheet completionHandler:nil];
   } else {
     reject(@"E_PICK", @"the media picker needs macOS 13", nil);
   }
