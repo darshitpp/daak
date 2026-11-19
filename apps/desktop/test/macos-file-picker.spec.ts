@@ -106,7 +106,7 @@ describe('the macOS file picker exists and answers when the panel does', () => {
     expect(arm).not.toMatch(/completionHandler\s*:\s*nil/);
     // The handler is a BLOCK, and it calls the reader (which calls the path
     // loop / resolve), so the result cannot exist outside the completion.
-    expect(arm).toMatch(/completionHandler\s*:\s*\^\([\s\S]*?resolvePaths\(\)/);
+    expect(arm).toMatch(/completionHandler\s*:\s*\^\([\s\S]*?resolvePaths\(response\)/);
     // Belt and braces: nothing in the sheet arm may settle the promise itself
     // before the user has chosen anything.
     expect(arm).not.toMatch(/resolve\(@\[\]\)/);
@@ -118,9 +118,10 @@ describe('the macOS file picker exists and answers when the panel does', () => {
     // red box in the shipped app over an ordinary Cancel click.
     expect(body).not.toContain('reject(');
     // The empty selection really does answer, rather than falling through and
-    // hanging the composer: NSOpenPanel reports a Cancel as NO urls (its OK
-    // button is disabled with nothing selected), so the empty check IS the
-    // cancel check and there is no second branch to fall out of.
+    // hanging the composer. A panel that can choose folders has its Open button
+    // enabled with nothing selected, and can report the folder it shows after a
+    // Cancel (device test 2026-11-19), so the RESPONSE decides, and an empty
+    // URL list is a cancel too.
     expect(body).toMatch(/panel\.URLs\s*==\s*nil\s*\|\|\s*panel\.URLs\.count\s*==\s*0/);
     expect(body).toContain('resolve(@[])');
   });

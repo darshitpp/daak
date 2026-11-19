@@ -164,6 +164,17 @@ describe('the macOS PHPicker native source', () => {
     expect(line).not.toMatch(/^NSWindow \*window\s*=\s*anchorView\.window/);
   });
 
+  it('treats anything but Open as a cancel in the Files or Folders panel', () => {
+    // Device test 2026-11-19: a Cancel was read as a pick of the folder the panel shows, and the
+    // composer said it could not prepare that folder. The completion handler ignored its response.
+    const body = objcMethod('pickDocuments');
+    expect(body).toMatch(/NSModalResponseOK/);
+    // The sheet arm hands its response on, and the modal arm hands on the value runModal returns.
+    expect(body).toMatch(/resolvePaths\(response\)/);
+    expect(body).toMatch(/resolvePaths\(\[panel runModal\]\)|NSModalResponse \w+ = \[panel runModal\]/);
+    expect(body).not.toMatch(/resolvePaths\(\)/);
+  });
+
   it('uses PHPickerViewController for images and videos and caps the count at 8000', () => {
     const body = objcMethod('pickMedia');
     expect(share).toMatch(/#import <PhotosUI\/PhotosUI\.h>/);

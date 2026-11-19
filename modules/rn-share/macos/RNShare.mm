@@ -797,8 +797,11 @@ RCT_EXPORT_METHOD(pickDocuments : (BOOL)multiple resolve : (RCTPromiseResolveBlo
 
   // One reader for both shapes, so the sheet and the modal arm cannot disagree
   // about paths, order, or what a Cancel means.
-  void (^resolvePaths)(void) = ^{
-    if (panel.URLs == nil || panel.URLs.count == 0) {
+  // Only Open is a pick. Anything else is a cancel: with folders allowed and
+  // nothing selected, the panel can still report the folder it shows, and the
+  // composer then tried to prepare that folder (device test 2026-11-19).
+  void (^resolvePaths)(NSModalResponse) = ^(NSModalResponse response) {
+    if (response != NSModalResponseOK || panel.URLs == nil || panel.URLs.count == 0) {
       // Cancelled. An EMPTY LIST, never a reject: dismissing a picker is an
       // ordinary user action and a reject here is a red box in the app.
       resolve(@[]);
@@ -829,13 +832,12 @@ RCT_EXPORT_METHOD(pickDocuments : (BOOL)multiple resolve : (RCTPromiseResolveBlo
     // The SHEET. completionHandler: is not optional in practice: with a nil
     // handler there is nowhere to answer, and the promise would never settle.
     [panel beginSheetModalForWindow:window completionHandler:^(NSModalResponse response) {
-      resolvePaths();
+      resolvePaths(response);
     }];
   } else {
     // No window to anchor to. runModal blocks this nested loop and RETURNS the
     // response, so the result is read here and not in a handler.
-    [panel runModal];
-    resolvePaths();
+    resolvePaths([panel runModal]);
   }
 }
 
