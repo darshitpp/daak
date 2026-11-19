@@ -8,9 +8,13 @@ import { threadItem, threadPage } from '../testing/threadFixtures';
 import { ToastProvider } from '../components/Toast';
 import { Note } from '../components/ds';
 import { FOLDER_HEAD_H } from '../components/FileTree';
-import { ThreadScreen, splitExt, type MediaRef } from './ThreadScreen';
+import { ThreadScreen, popoverPlace, splitExt, type MediaRef } from './ThreadScreen';
 import type { BatchRowStatus } from './ThreadScreen';
 import * as progressModule from '../state/progress';
+import { focusNative } from '../components/focusNative';
+
+// The popover focus goes through a native View command. Jest has no native view.
+jest.mock('../components/focusNative', () => ({ focusNative: jest.fn() }));
 
 const peer: DeviceInfo = {
   deviceId: 'aa'.repeat(16), name: 'Pixel 9', addr: '', online: true, presence: 'online', paired: true,
@@ -559,7 +563,9 @@ describe('ThreadScreen', () => {
     expect(await screen.findByText('Sending to Pixel 9')).toBeTruthy();
     // The read is narrowed to the active transfers of this peer.
     expect(list).toHaveBeenCalledWith({ peerDeviceId: peer.deviceId, state: 'active' });
-    expect(screen.getByText('3 items · 128.0 MB')).toBeTruthy();
+    // Wave 4 fix round 1: a send of files counts files (summary kind 'media').
+    expect(screen.getByText('3 files · 128.0 MB')).toBeTruthy();
+    expect(screen.queryByText('3 items · 128.0 MB')).toBeNull();
     expect(screen.getByText('Sending over your Wi-Fi')).toBeTruthy();
     expect(screen.getByText('50%')).toBeTruthy();
     fireEvent.press(screen.getByTestId('thread-stop-' + TID));
@@ -3313,5 +3319,205 @@ describe('ThreadScreen review sheet head and foot', () => {
     expect(screen.queryByTestId('review-head')).toBeNull();
     expect(screen.queryByText('album · 12 files')).toBeNull();
     expect(screen.getByTestId('files-review')).toBeTruthy();
+  });
+});
+
+// Wave 4 fix round 1: Escape focus, hover and focus ring, the review foot buttons,
+// the popover clamp, "Send all", and the files words.
+describe('ThreadScreen wave 4 fix round 1', () => {
+  afterEach(async () => { await settle(0); });
+
+  const flat = (el: { props: { style?: unknown } }): Record<string, unknown> => StyleSheet.flatten(el.props.style as never) ?? {};
+  const COPY = '/data/cache/daak-send/U1/album';
+  const mac = () => ({
+    media: {
+      pick: jest.fn(async (): Promise<MediaRef[]> => []),
+      materialize: jest.fn(async (t: string) => `/cache/${t}`),
+      fits: jest.fn(async () => true),
+    },
+    pickFilesOrFolders: jest.fn(async () => null),
+  });
+  const phone = () => ({
+    onPickFiles: jest.fn(async () => [] as string[]),
+    onPickFolder: jest.fn(async (): Promise<string | null> => COPY),
+    folderStats: jest.fn(async (p: string) => (p === COPY ? { files: 12, bytes: 34 * 1024 * 1024 } : null)),
+    discardPickedCopy: jest.fn(async () => {}),
+  });
+  const many = (n: number) => Array.from({ length: n }, (_, i) => `/Users/d/f${i}.pdf`);
+  const stageFolder = async () => {
+    fireEvent.press(screen.getByTestId('pick-files'));
+    fireEvent.press(screen.getByTestId('pick-menu-folder'));
+    await screen.findByText('album · 12 files');
+  };
+
+  it('the popover sends the native focus command to its own view when it opens', async () => {
+    const focus = focusNative as jest.Mock;
+    focus.mockClear();
+    mount(fakeEngine([peer]), { ...mac(), addMenu: 'popover' });
+    await screen.findByText('Nothing here yet');
+    expect(focus).not.toHaveBeenCalled();
+    fireEvent.press(screen.getByTestId('pick-files'));
+    expect(focus).toHaveBeenCalledTimes(1);
+    expect(focus.mock.calls[0][0]).toBeTruthy();
+    // The popover view takes the first responder, so it must be focusable.
+    expect(screen.getByTestId('add-popover').props.focusable).toBe(true);
+    fireEvent(screen.getByTestId('add-popover'), 'keyDown', { nativeEvent: { key: 'Escape' } });
+    fireEvent.press(screen.getByTestId('pick-files'));
+    expect(focus).toHaveBeenCalledTimes(2);
+  });
+
+  it('the sheet does not send a focus command', async () => {
+    const focus = focusNative as jest.Mock;
+    focus.mockClear();
+    mount(fakeEngine([peer]), mac());
+    await screen.findByText('Nothing here yet');
+    fireEvent.press(screen.getByTestId('pick-files'));
+    expect(focus).not.toHaveBeenCalled();
+  });
+
+  it('a popover row shows the hover wash and the focus ring of the design', async () => {
+    mount(fakeEngine([peer]), { ...mac(), addMenu: 'popover' });
+    await screen.findByText('Nothing here yet');
+    fireEvent.press(screen.getByTestId('pick-files'));
+    const row = () => screen.getByTestId('pick-menu-photos');
+    expect(flat(row()).backgroundColor).toBeUndefined();
+    expect(flat(row()).boxShadow).toBeUndefined();
+    // `.mrow:hover`: a 0.04 wash.
+    fireEvent(row(), 'hoverIn');
+    expect(flat(row())).toMatchObject({ backgroundColor: 'rgba(28, 28, 28, 0.04)' });
+    fireEvent(row(), 'hoverOut');
+    expect(flat(row()).backgroundColor).toBeUndefined();
+    // `.mrow:focus-visible`: `--focus-ring`.
+    fireEvent(row(), 'focus');
+    expect(flat(row())).toMatchObject({ boxShadow: '0 0 0 2px rgba(59, 130, 246, 0.6)' });
+    fireEvent(row(), 'blur');
+    expect(flat(row()).boxShadow).toBeUndefined();
+  });
+
+  it('the review foot buttons use the design button values', async () => {
+    mount(fakeEngine([peer]), { initialFiles: many(4) });
+    fireEvent.press(await screen.findByTestId('files-review'));
+    const send = screen.getByTestId('files-review-send');
+    const remove = screen.getByTestId('files-review-remove');
+    // `.btn`: min height 48, label 16.
+    expect(flat(send)).toMatchObject({ minHeight: 48, flex: 1 });
+    expect(flat(remove)).toMatchObject({ minHeight: 48, flex: 1 });
+    expect(flat(within(send).getByText('Send'))).toMatchObject({ fontSize: 16 });
+    expect(flat(within(remove).getByText('Remove'))).toMatchObject({ fontSize: 16 });
+    // `.btn-primary`: `--btn-inset`.
+    expect(flat(send)).toMatchObject({
+      boxShadow: 'inset 0 0.5px 0 rgba(255, 255, 255, 0.2), inset 0 0 0 0.5px rgba(0, 0, 0, 0.2), 0 1px 2px rgba(0, 0, 0, 0.05)',
+    });
+    // `.btn-quiet`: the border is `--meta`.
+    expect(flat(remove)).toMatchObject({ borderColor: 'rgba(28, 28, 28, 0.4)', borderWidth: 1 });
+    // `.btn-quiet:hover`: a 0.04 wash.
+    fireEvent(remove, 'hoverIn');
+    expect(flat(screen.getByTestId('files-review-remove'))).toMatchObject({ backgroundColor: 'rgba(28, 28, 28, 0.04)' });
+    fireEvent(screen.getByTestId('files-review-remove'), 'hoverOut');
+    expect(flat(screen.getByTestId('files-review-remove')).backgroundColor).not.toBe('rgba(28, 28, 28, 0.04)');
+  });
+
+  it('a folder sheet labels Send "Send all" when more is staged, and sends everything', async () => {
+    const engine = fakeEngine([peer]);
+    const send = jest.spyOn(engine, 'send').mockResolvedValue({ transferId: TID, queued: true });
+    mount(engine, { ...phone(), initialFiles: ['/Users/d/x.pdf'] });
+    await screen.findByText('x.pdf');
+    await stageFolder();
+    fireEvent.changeText(screen.getByPlaceholderText('Or type a note'), 'hello');
+    fireEvent.press(screen.getByTestId('open-album'));
+    const btn = screen.getByTestId('files-review-send');
+    expect(within(btn).getByText('Send all')).toBeTruthy();
+    fireEvent.press(btn);
+    await screen.findByText('Sent to Pixel 9');
+    expect(send).toHaveBeenCalledWith({ peerDeviceId: peer.deviceId, files: ['/Users/d/x.pdf', COPY] });
+    expect(send).toHaveBeenCalledWith({ peerDeviceId: peer.deviceId, text: 'hello' });
+  });
+
+  it('a folder sheet labels Send "Send" when the folder is all that is staged', async () => {
+    mount(fakeEngine([peer]), phone());
+    await screen.findByText('Nothing here yet');
+    await stageFolder();
+    fireEvent.press(screen.getByTestId('open-album'));
+    const btn = screen.getByTestId('files-review-send');
+    expect(within(btn).getByText('Send')).toBeTruthy();
+    expect(within(btn).queryByText('Send all')).toBeNull();
+  });
+
+  it('the files list labels Send "Send all" when a folder or a note is staged too', async () => {
+    mount(fakeEngine([peer]), { ...phone(), initialFiles: many(4) });
+    fireEvent.press(await screen.findByTestId('files-review'));
+    expect(within(screen.getByTestId('files-review-send')).getByText('Send')).toBeTruthy();
+    fireEvent.press(screen.getByTestId('sheet-scrim', { includeHiddenElements: true }));
+    fireEvent.changeText(screen.getByPlaceholderText('Or type a note'), 'hi');
+    fireEvent.press(screen.getByTestId('files-review'));
+    expect(within(screen.getByTestId('files-review-send')).getByText('Send all')).toBeTruthy();
+    fireEvent.press(screen.getByTestId('sheet-scrim', { includeHiddenElements: true }));
+    fireEvent.changeText(screen.getByPlaceholderText('Or type a note'), '');
+    await stageFolder();
+    fireEvent.press(screen.getByTestId('files-review'));
+    expect(within(screen.getByTestId('files-review-send')).getByText('Send all')).toBeTruthy();
+  });
+
+  it('the outside area of the popover is a button named Close menu', async () => {
+    mount(fakeEngine([peer]), { ...mac(), addMenu: 'popover' });
+    await screen.findByText('Nothing here yet');
+    fireEvent.press(screen.getByTestId('pick-files'));
+    const outside = screen.getByTestId('add-popover-outside');
+    expect(outside.props.accessibilityRole).toBe('button');
+    expect(outside.props.accessibilityLabel).toBe('Close menu');
+  });
+
+  it('the popover places itself again when the window size changes, and stops when it closes', async () => {
+    const remove = jest.fn();
+    const spy = jest.spyOn(Dimensions, 'addEventListener').mockImplementation(() => ({ remove }) as never);
+    mount(fakeEngine([peer]), { ...mac(), addMenu: 'popover' });
+    await screen.findByText('Nothing here yet');
+    const before = spy.mock.calls.filter(([e]) => e === 'change').length;
+    fireEvent.press(screen.getByTestId('pick-files'));
+    expect(spy.mock.calls.filter(([e]) => e === 'change').length).toBe(before + 1);
+    fireEvent.press(screen.getByTestId('add-popover-outside'));
+    expect(remove).toHaveBeenCalled();
+    spy.mockRestore();
+  });
+
+  it('the pick toast says files for files, and items when a folder is in the pick', async () => {
+    const pickFilesOrFolders = jest.fn()
+      .mockResolvedValueOnce({ files: ['/c/a.pdf', '/c/b.pdf'], folders: [] })
+      .mockResolvedValueOnce({ files: ['/c/c.pdf'], folders: [COPY] });
+    mount(fakeEngine([peer]), {
+      pickFilesOrFolders,
+      folderStats: jest.fn(async (p: string) => (p === COPY ? { files: 12, bytes: 10 } : null)),
+    });
+    await screen.findByText('Nothing here yet');
+    fireEvent.press(screen.getByTestId('pick-files'));
+    expect(await screen.findByText('2 files ready')).toBeTruthy();
+    await settle();
+    fireEvent.press(screen.getByTestId('pick-files'));
+    expect(await screen.findByText('2 items ready')).toBeTruthy();
+  });
+});
+
+describe('popoverPlace', () => {
+  const root = { x: 0, y: 0, width: 800, height: 600 };
+  it('sits 6 above the button at its left edge, with the arrow on the button centre', () => {
+    expect(popoverPlace({ x: 20, y: 540, width: 44, height: 44 }, root, 110)).toEqual({ left: 20, bottom: 66, arrow: 17 });
+  });
+  it('stays 8 inside the right edge (left + 244 <= root width - 8)', () => {
+    const p = popoverPlace({ x: 780, y: 540, width: 44, height: 44 }, root, 110);
+    expect(p.left).toBe(800 - 8 - 244);
+    // The arrow still points at the button centre, inside the box.
+    expect(p.arrow).toBe(Math.min(244 - 18, 780 + 22 - p.left - 5));
+  });
+  it('stays 8 inside the left edge', () => {
+    expect(popoverPlace({ x: 0, y: 540, width: 44, height: 44 }, root, 110).left).toBe(8);
+  });
+  it('keeps its top 8 or more below the root top', () => {
+    const p = popoverPlace({ x: 20, y: 60, width: 44, height: 44 }, root, 110);
+    // top = height - bottom - popover height.
+    expect(600 - p.bottom - 110).toBeGreaterThanOrEqual(8);
+    expect(p.bottom).toBe(600 - 110 - 8);
+  });
+  it('uses the root offset in the window', () => {
+    expect(popoverPlace({ x: 220, y: 540, width: 44, height: 44 }, { x: 200, y: 0, width: 600, height: 600 }, 110).left).toBe(20);
   });
 });

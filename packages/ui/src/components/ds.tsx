@@ -1,6 +1,6 @@
-import React from 'react';
+import React, { useState } from 'react';
 import type { DeviceInfo } from '@daak/core';
-import { Pressable, Text, View, type ViewStyle } from 'react-native';
+import { Pressable, Text, View, type TextStyle, type ViewStyle } from 'react-native';
 import { colors, ui } from '../theme';
 import { deviceStatus } from '../state/store';
 export { Wordmark } from './Wordmark';
@@ -11,7 +11,7 @@ export { Wordmark } from './Wordmark';
  * lines of View+Text in every screen.
  */
 
-export function Btn({ onPress, label, accessibilityLabel, variant = 'quiet', block, disabled, testID, style, size }: {
+export function Btn({ onPress, label, accessibilityLabel, variant = 'quiet', block, disabled, testID, style, labelStyle, size }: {
   onPress: () => void;
   label: string;
   /** A reader label when the visible label is not enough. Defaults to `label`. */
@@ -21,6 +21,8 @@ export function Btn({ onPress, label, accessibilityLabel, variant = 'quiet', blo
   disabled?: boolean;
   testID?: string;
   style?: ViewStyle;
+  /** Extra label style, for a screen that follows a mock button size. */
+  labelStyle?: TextStyle;
   /** The design `btn-sm`. Smaller padding and label than the default `btn`. */
   size?: 'sm';
 }) {
@@ -29,6 +31,8 @@ export function Btn({ onPress, label, accessibilityLabel, variant = 'quiet', blo
     : variant === 'ghost' ? ui.btnGhost
     : variant === 'danger' ? ui.btnDanger
     : ui.btnQuiet;
+  // `.btn-quiet:hover`: a 0.04 wash. Only a pointer (macOS) sends the hover events.
+  const [hovered, setHovered] = useState(false);
   return (
     <Pressable
       accessibilityRole="button"
@@ -36,12 +40,15 @@ export function Btn({ onPress, label, accessibilityLabel, variant = 'quiet', blo
       testID={testID}
       disabled={disabled}
       onPress={onPress}
+      onHoverIn={variant === 'quiet' ? () => setHovered(true) : undefined}
+      onHoverOut={variant === 'quiet' ? () => setHovered(false) : undefined}
       style={({ pressed }) => [
         ui.btn,
         tone,
         size === 'sm' ? ui.btnSm : null,
         block ? ui.btnBlock : null,
         disabled ? ui.btnDisabled : null,
+        hovered && !disabled ? { backgroundColor: colors.hover } : null,
         pressed ? ui.pressed : null,
         style,
       ]}
@@ -49,6 +56,7 @@ export function Btn({ onPress, label, accessibilityLabel, variant = 'quiet', blo
       <Text
         style={[
           variant === 'primary' ? { color: colors.onAccent } : size === 'sm' ? ui.btnLabelSm : ui.btnLabel,
+          labelStyle,
         ]}
       >
         {label}

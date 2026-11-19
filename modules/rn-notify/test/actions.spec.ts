@@ -122,6 +122,16 @@ describe('buildNotification', () => {
     expect(buildNotification(entry()).title).toBe('Received 1 item');
   });
 
+  // Wave 4 fix round 1: the words follow notifications.html ("Received 240 files
+  // from Pixel 8"). A saved path for every item proves that every item is a
+  // file. Without that proof a count can hold a text, so it stays "items".
+  it('says files when every item is a saved file', () => {
+    expect(buildNotification(entry({ itemCount: 3, savedPaths: ['/d/a', '/d/b', '/d/c'] })).title).toBe('Received 3 files');
+    expect(buildNotification(entry({ savedPaths: ['/d/IMG_1234.jpg'] })).title).toBe('Received 1 file');
+    expect(buildNotification(entry({ itemCount: 3, savedPaths: ['/d/a'] })).title).toBe('Received 3 items');
+    expect(buildNotification(entry({ itemCount: 3, savedPaths: null })).title).toBe('Received 3 items');
+  });
+
   // NOT desktop's `daak.received`: that is packages/platform's MOBILE category,
   // frozen in DAK_RECEIVED_CATEGORY with `daak.open`/`daak.share`/`daak.folder`
   // ids. This task's ids are the plain `open`/`share`/`show` the plan pins, and

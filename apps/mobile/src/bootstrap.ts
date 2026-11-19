@@ -289,10 +289,10 @@ async function iosNotificationThumb(
 /**
  * The device name, the file name and the file count of one running transfer,
  * for the notification and the Live Activity. A transfer of more than one
- * item shows the item count. A transfer with no row (a direct send) gives
+ * item shows the file count. A transfer with no row (a direct send) gives
  * empty names and 0 files.
  */
-async function transferNames(
+export async function transferNames(
   engine: DaakEngine,
   transferId: string,
   row: TransferSummary | undefined,
@@ -300,7 +300,8 @@ async function transferNames(
   if (!row) return { deviceName: '', fileName: '', itemCount: 0 };
   const itemCount = fileCount(row);
   const deviceName = (await senderName(engine, row.peerDeviceId)) ?? '';
-  if (row.itemCount !== 1) return { deviceName, fileName: `${row.itemCount} items`, itemCount };
+  // A text transfer has one item, so a count above 1 is files (see fileCount).
+  if (row.itemCount !== 1) return { deviceName, fileName: `${row.itemCount} files`, itemCount };
   const page = await engine.listThread(row.peerDeviceId, { limit: 200 });
   const item = page.items.find((i) => i.transferId === transferId);
   return { deviceName, fileName: item?.type === 'text' ? 'Text' : (item?.name ?? ''), itemCount };

@@ -352,6 +352,13 @@ describe('groupThread pill', () => {
     expect(screen.getByLabelText(/^1 file, 1\.0 KB/)).toBeTruthy();
   });
 
+  it('a pill with no known size has no trailing dot in its title', () => {
+    const p = pillOf(groupThread([0, 1, 2, 3].map((i) => file(i, { size: 0 }))), 0);
+    mountPill({ ...p, bytes: 0 });
+    expect(screen.getByText('4 files')).toBeTruthy();
+    expect(screen.queryByText(/·/)).toBeNull();
+  });
+
   it('a mixed transfer of loose files and a folder counts only the loose files', () => {
     const kids = ['a', 'b', 'c'].map((n, i) => child(n, { transferId: T2, itemIndex: 10 + i }, 'album', 3, 3000));
     const note = threadItem({ transferId: T2, itemIndex: 20, text: 'note' });

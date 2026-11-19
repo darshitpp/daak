@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Dimensions,
   Keyboard,
   KeyboardAvoidingView,
   Pressable,
@@ -22,6 +23,7 @@ import { ChevronRightIcon, FileIcon, FolderIcon, PhotoIcon } from '../components
 import { FolderSheet } from '../components/FolderSheet';
 import { memoThumbs, visibleKeys } from '../components/Preview';
 import { Sheet } from '../components/Sheet';
+import { focusNative } from '../components/focusNative';
 import { AlbumPicker, type AlbumHost } from './AlbumPicker';
 import { useToast } from '../components/Toast';
 import { Btn, Empty, Note, ProgressBar, Status, deviceLabel, presenceOf, type DeviceNoun } from '../components/ds';
@@ -219,7 +221,8 @@ function ActiveSendCard({
     <View style={[ui.card, { marginHorizontal: 12, marginBottom: 8 }]} testID={`thread-active-${s.transferId}`}>
       <Text style={ui.h3}>{`Sending to ${name}`}</Text>
       <Text style={ui.hint}>
-        {[plural(s.itemCount, 'item', 'items'), humanBytes(total)].filter(Boolean).join(' · ')}
+        {/* Daak sends text or files, never both: a send that is not text counts files. */}
+        {[s.kind === 'text' ? plural(s.itemCount, 'item', 'items') : plural(s.itemCount, 'file', 'files'), humanBytes(total)].filter(Boolean).join(' · ')}
       </Text>
       <ProgressBar pct={pct} />
       <View style={ui.progMeta}>
@@ -424,15 +427,26 @@ export function ThreadScreen({
   const rootRef = useRef<View>(null);
   const anchorRef = useRef<View>(null);
   const popRef = useRef<View>(null);
-  // The popover takes the key focus, so Escape reaches it on macOS. Best effort:
-  // a host with no imperative focus keeps the outside click only.
+  // The popover height for the clamp. The first value is 2 rows; onLayout gives the real one.
+  const popH = useRef(110);
+  // Places the popover above the add button, inside the screen. The measure
+  // gives the place of the button and of the screen in the window.
+  const placePopover = () => {
+    anchorRef.current?.measureInWindow((x, y, width, height) => {
+      rootRef.current?.measureInWindow((rx, ry, rw, rh) => {
+        if (alive.current) setPopAt(popoverPlace({ x, y, width, height }, { x: rx, y: ry, width: rw, height: rh }, popH.current));
+      });
+    });
+  };
+  const placeRef = useRef(placePopover);
+  placeRef.current = placePopover;
+  // When the popover opens, its View becomes the first responder, so Escape
+  // reaches its onKeyDown (react-native-macos). A window resize places it again.
   useEffect(() => {
-    if (addMenu !== 'popover' || !menuOpen) return;
-    try {
-      (popRef.current as unknown as { focus?: () => void } | null)?.focus?.();
-    } catch {
-      // See above.
-    }
+    if (addMenu !== 'popover' || !menuOpen) return undefined;
+    focusNative(popRef.current);
+    const sub = Dimensions.addEventListener('change', () => placeRef.current());
+    return () => sub.remove();
   }, [addMenu, menuOpen]);
   const [albumsOpen, setAlbumsOpen] = useState(false);
   const [preparing, setPreparing] = useState(false);
@@ -717,6 +731,11 @@ export function ThreadScreen({
   // The head: the count and the total of the loose list, or the folder name and "N files · size".
   // A photo or a file with no size makes the total unknown. The head then shows no total.
   const looseKnown = loose.items.every((i) => typeof i.size === 'number');
+  // The review Send sends everything that is staged. When the sheet shows only a
+  // part of it (another folder, the loose files, or a note), the label says so.
+  const reviewAll = text.trim() === '' && (review === LOOSE
+    ? files.every((p) => !folders[p])
+    : files.length === 1 && mediaRefs.length === 0);
   const reviewTitle = review === LOOSE ? plural(loose.items.length, 'file', 'files') : review !== null ? base(review) : '';
   const reviewSub = review === LOOSE
     ? (looseKnown ? humanBytes(loose.items.reduce((a, i) => a + (i.size as number), 0)) : '')
@@ -758,12 +777,7 @@ export function ThreadScreen({
   const openMenu = () => {
     Keyboard.dismiss();
     setMenuOpen(true);
-    if (addMenu !== 'popover') return;
-    anchorRef.current?.measureInWindow((x, y, w) => {
-      rootRef.current?.measureInWindow((rx, ry, _rw, rh) => {
-        if (alive.current) setPopAt({ left: x - rx, bottom: rh - (y - ry) + 6, arrow: Math.max(8, w / 2 - 5) });
-      });
-    });
+    if (addMenu === 'popover') placePopover();
   };
 
   const pick = () => {
@@ -869,7 +883,10 @@ export function ThreadScreen({
         const fresh = good.filter((p) => !files.includes(p));
         if (fresh.length === 0) return;
         setFiles((f) => [...f, ...fresh.filter((p) => !f.includes(p))]);
-        say(fresh.length === 1 && found[fresh[0]] ? 'Folder staged' : `${plural(fresh.length, 'item', 'items')} ready`);
+        // A folder is not a file, so a pick with a folder counts items.
+        say(fresh.length === 1 && found[fresh[0]]
+          ? 'Folder staged'
+          : fresh.some((p) => found[p]) ? `${plural(fresh.length, 'item', 'items')} ready` : `${plural(fresh.length, 'file', 'files')} ready`);
       } catch (e) {
         if (!stale()) setPickError(folderPickError(e));
       } finally {
@@ -1407,7 +1424,7 @@ export function ThreadScreen({
   } as object;
 
   return (
-    <View style={ui.screen} ref={rootRef}>
+    <View style={ui.screen} ref={rootRef} onLayout={addMenu === 'popover' && menuOpen ? placePopover : undefined}>
       {header}
       <ScrollView
         ref={scroller}
@@ -1616,6 +1633,7 @@ export function ThreadScreen({
         <>
           <Pressable
             testID="add-popover-outside"
+            accessibilityRole="button"
             accessibilityLabel="Close menu"
             style={StyleSheet.absoluteFill}
             onPress={() => setMenuOpen(false)}
@@ -1626,6 +1644,13 @@ export function ThreadScreen({
             accessibilityRole="menu"
             focusable
             style={[pop.box, { left: popAt.left, bottom: popAt.bottom }]}
+            onLayout={(e) => {
+              const h = e.nativeEvent.layout.height;
+              if (h > 0 && h !== popH.current) {
+                popH.current = h;
+                placePopover();
+              }
+            }}
             {...escapeKeys}
           >
             {menuRows(true)}
@@ -1667,7 +1692,8 @@ export function ThreadScreen({
               label="Remove"
               accessibilityLabel={`Remove ${reviewTitle}`}
               variant="quiet"
-              style={rv.btn}
+              style={rv.quiet}
+              labelStyle={rv.label}
               disabled={sending && mediaRefs.length > 0}
               testID="files-review-remove"
               onPress={removeAllLoose}
@@ -1677,16 +1703,18 @@ export function ThreadScreen({
               label="Remove"
               accessibilityLabel={`Remove ${reviewTitle}`}
               variant="quiet"
-              style={rv.btn}
+              style={rv.quiet}
+              labelStyle={rv.label}
               testID={`review-remove-${reviewTitle}`}
               onPress={() => { if (review !== null) remove(review); }}
             />
           )}
           {/* The composer Send: the same path and the same disabled state. */}
           <Btn
-            label="Send"
+            label={reviewAll ? 'Send' : 'Send all'}
             variant="primary"
-            style={rv.btn}
+            style={rv.send}
+            labelStyle={rv.label}
             disabled={!canSend}
             testID="files-review-send"
             onPress={() => { setReview(null); void submit(); }}
@@ -1755,6 +1783,8 @@ export function ThreadScreen({
 const CLIP_STROKE = 1.75;
 
 const MENU_ICONS = { photo: PhotoIcon, file: FileIcon, folder: FolderIcon };
+/** The design `--focus-ring`. */
+const FOCUS_RING = '0 0 0 2px rgba(59, 130, 246, 0.6)';
 
 /**
  * One row of the Add menu: an icon tile, a title, and a line below it. The
@@ -1770,19 +1800,29 @@ function MenuRow({ icon, title, sub, onPress, testID, compact = false }: {
   compact?: boolean;
 }) {
   const Icon = MENU_ICONS[icon];
+  // Only a pointer and a keyboard (macOS) send these events. A phone never does.
+  const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
   return (
     <Pressable
       accessibilityRole={compact ? 'menuitem' : 'button'}
       accessibilityLabel={title}
       accessibilityHint={sub}
       onPress={onPress}
+      onHoverIn={() => setHovered(true)}
+      onHoverOut={() => setHovered(false)}
+      onFocus={() => setFocused(true)}
+      onBlur={() => setFocused(false)}
+      // The design ring below replaces the system focus ring (react-native-macos prop).
+      {...({ enableFocusRing: false } as object)}
       testID={testID}
       // `.rowbtn`: 8 padding on each side. `.mrow`: 6 by 8, 48 high, radius 6.
-      // The hover state is a 0.04 wash, not a fade.
+      // `:hover` is a 0.04 wash, not a fade. `:focus-visible` is `--focus-ring`.
       style={({ pressed }) => [
         ui.row,
         compact ? pop.row : { minHeight: 64, padding: 8, borderRadius: radius.md },
-        pressed ? { backgroundColor: colors.hover } : null,
+        pressed || hovered ? { backgroundColor: colors.hover } : null,
+        focused ? { boxShadow: FOCUS_RING } : null,
       ]}
     >
       <View style={[ui.iconTile, compact ? pop.tile : null]} testID={`${testID}-tile`}>
@@ -1840,8 +1880,34 @@ const rv = StyleSheet.create({
   sub: { fontSize: 14, lineHeight: 21, color: colors.muted },
   tree: { borderTopWidth: 1, borderTopColor: colors.border, marginHorizontal: -8, paddingHorizontal: 8, paddingBottom: 8 },
   foot: { flexDirection: 'row', gap: 12, paddingTop: 12, borderTopWidth: 1, borderTopColor: colors.border },
-  btn: { flex: 1 },
+  // `.btn`: min height 48, label 16. `.btn-primary`: `--btn-inset`. `.btn-quiet`: border `--meta`.
+  send: {
+    flex: 1,
+    minHeight: 48,
+    boxShadow: 'inset 0 0.5px 0 rgba(255, 255, 255, 0.2), inset 0 0 0 0.5px rgba(0, 0, 0, 0.2), 0 1px 2px rgba(0, 0, 0, 0.05)',
+  },
+  quiet: { flex: 1, minHeight: 48, borderWidth: 1, borderColor: colors.meta },
+  label: { fontSize: 16 },
 });
+
+/**
+ * The place of the Add popover in the screen root. It sits 6 above the add
+ * button, at the button left edge, and stays 8 inside the root: left + 244 is
+ * at most the root width - 8, and the top is at least 8. The arrow points at
+ * the button centre. All values are in window points.
+ */
+export function popoverPlace(
+  anchor: { x: number; y: number; width: number; height: number },
+  root: { x: number; y: number; width: number; height: number },
+  popHeight: number,
+): { left: number; bottom: number; arrow: number } {
+  const W = 244;
+  const M = 8;
+  const left = Math.max(M, Math.min(anchor.x - root.x, root.width - M - W));
+  const bottom = Math.min(root.height - (anchor.y - root.y) + 6, root.height - popHeight - M);
+  const arrow = Math.max(8, Math.min(W - 18, anchor.x - root.x + anchor.width / 2 - left - 5));
+  return { left, bottom, arrow };
+}
 
 /** The paperclip of the add button on a phone. */
 function PaperclipIcon({ color = colors.fg }: { color?: string }) {

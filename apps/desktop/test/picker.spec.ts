@@ -124,8 +124,10 @@ describe('the desktop shell hands the picker to the composer', () => {
     expect(popover.match(/onPickFiles=/g)?.length ?? 0).toBe(1);
   });
 
-  // Frame F3 on macOS: one button "Add files or folders" and no menu. The
-  // panel picks folders too, so the composer asks folderStats for the count.
+  // macOS: the add button opens the Add popover (Photos or Videos, Files or
+  // Folders). `pickLabel` names the button only when the host gives no media
+  // picker. There is no separate Folder row: the one panel picks folders too,
+  // so the composer asks folderStats for the count.
   it('labels the add button for files and folders and gives no folder menu', () => {
     expect(dashboard).toMatch(/pickLabel="Add files or folders"/);
     expect(dashboard).toMatch(/folderStats=\{\s*folderStats\s*\}/);

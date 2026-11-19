@@ -212,6 +212,20 @@ describe('startEngine: the foreground service and the one subscription', () => {
     await waitFor(() => expect(stopTransferForeground).toHaveBeenCalledTimes(1));
   });
 
+  // Wave 4 fix round 1: a transfer of more than one item is files (Daak sends
+  // text or files, never both), so the notification name says files.
+  it('names a transfer of 3 items "3 files"', async () => {
+    const { transferNames } = jest.requireActual('../bootstrap') as typeof import('../bootstrap');
+    const fresh = jest.requireActual('@daak/ui').fakeEngine() as DaakEngine;
+    const row = {
+      transferId: 't3', peerDeviceId: 'p', direction: 'in', kind: 'media', state: 'active',
+      bytesDone: 0, bytesTotal: 10, itemCount: 3, updatedAt: 1,
+    } as const;
+    const got = await transferNames(fresh, 't3', row);
+    expect(got.fileName).toBe('3 files');
+    expect(got.itemCount).toBe(3);
+  });
+
   it('a failed cancel keeps the notification', async () => {
     const { forgetAfterCancel } = jest.requireActual('../bootstrap') as typeof import('../bootstrap');
     const fresh = jest.requireActual('@daak/ui').fakeEngine() as DaakEngine;

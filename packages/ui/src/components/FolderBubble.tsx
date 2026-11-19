@@ -148,7 +148,7 @@ export function PillBubble({ row, open, onToggle, percentOf, onStopRunning, meta
   const warn = row.state === 'failed' || row.state === 'held' || row.failed > 0;
   const waiting = row.state === 'waiting' || row.state === 'trying';
   // The grouped pill says "files" on every app, as the staging pill does (user ruling, wave 4).
-  const title = `${plural(n, 'file', 'files')} · ${size}`;
+  const title = [plural(n, 'file', 'files'), size].filter(Boolean).join(' · ');
   const label = [plural(n, 'file', 'files'), size, shown === null ? '' : shown.charAt(0).toLowerCase() + shown.slice(1)].filter(Boolean).join(', ');
 
   return (
