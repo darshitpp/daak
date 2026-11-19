@@ -677,7 +677,8 @@ export function ThreadScreen({
       ...pathsToThreadItems(paths.map((p) => ({ path: p, size: 0 }))).map((it, i) => ({
         ...it,
         size: typeof sizes[paths[i]] === 'number' ? (sizes[paths[i]] as number) : null,
-        group: { name: '', rel: flat(base(paths[i])), files: 0, bytes: 0 },
+        // The full path keeps two files of one name in two folders apart.
+        group: { name: '', rel: flat(paths[i]), files: 0, bytes: 0 },
       })),
       ...pathsToThreadItems(mediaRefs.map((r) => ({ path: r.name, size: 0 }))).map((it, i) => ({
         ...it,
@@ -685,7 +686,8 @@ export function ThreadScreen({
         size: mediaRefs[i].size,
         destPath: null,
         sourcePath: null,
-        group: { name: '', rel: flat(mediaRefs[i].name), files: 0, bytes: 0 },
+        // The token keeps two photos of one name apart.
+        group: { name: '', rel: flat(`${mediaRefs[i].name}:${mediaRefs[i].token}`), files: 0, bytes: 0 },
       })),
     ];
     const owners: ({ path: string } | { ref: MediaRef })[] = [...paths.map((path) => ({ path })), ...mediaRefs.map((ref) => ({ ref }))];
@@ -1485,12 +1487,11 @@ export function ThreadScreen({
                     accessibilityRole="button"
                     accessibilityLabel={`Review ${plural(loose.items.length, 'file', 'files')}`}
                     testID="files-review"
-                    style={({ pressed }) => [ui.chip, pressed ? ui.pressed : null]}
+                    style={({ pressed }) => [ui.chip, { flexGrow: 1, gap: 8 }, pressed ? ui.pressed : null]}
                   >
-                    <Text style={ui.chipLabel}>
-                      {`${plural(loose.items.length, 'file', 'files')} `}
-                      <Text style={{ color: colors.muted }}>▾</Text>
-                    </Text>
+                    <Text style={ui.chipLabel} testID="files-review-label">{plural(loose.items.length, 'file', 'files')}</Text>
+                    {/* `.pill .chev`: 13 px, muted, pushed to the right. */}
+                    <Text style={{ fontSize: 13, marginLeft: 'auto', color: colors.muted }} testID="files-review-arrow">▾</Text>
                   </Pressable>
                   {files.filter((p) => folders[p]).map((p) => removeChip(p))}
                 </>
@@ -1552,8 +1553,9 @@ export function ThreadScreen({
 
       {/* Design add-sheet.html: the host capability picks the rows. iOS and macOS
           give the merged picker: 2 rows. Android gives Files and Folder: 3 rows. */}
-      <Sheet open={menuOpen} title="Add" onClose={() => setMenuOpen(false)}>
-        <View style={ui.stackSm}>
+      <Sheet open={menuOpen} variant="plain" title="Add" onClose={() => setMenuOpen(false)}>
+        {/* `.rowbtn + .rowbtn { margin-top: 2px }`. */}
+        <View style={{ gap: 2 }} testID="pick-menu-rows">
           {/* With album access the row opens the album picker. It asks for access first,
               and its link "Choose individual photos instead" opens the system picker. */}
           {media ? <MenuRow icon="photo" title="Photos or Videos" sub="From your library" onPress={canAlbums ? openAlbums : pickMedia} testID="pick-menu-photos" /> : null}
@@ -1686,12 +1688,14 @@ function MenuRow({ icon, title, sub, onPress, testID }: {
       accessibilityHint={sub}
       onPress={onPress}
       testID={testID}
-      style={({ pressed }) => [ui.row, { minHeight: 64, paddingHorizontal: 8, borderRadius: radius.md }, pressed ? ui.pressed : null]}
+      // `.rowbtn`: 8 padding on each side. `.rowbtn:hover`: a 0.04 wash, not a fade.
+      style={({ pressed }) => [ui.row, { minHeight: 64, padding: 8, borderRadius: radius.md }, pressed ? { backgroundColor: colors.hover } : null]}
     >
       <View style={ui.iconTile}>
         <Icon testID={`menu-icon-${icon}`} />
       </View>
-      <View style={ui.rowMain}>
+      {/* `.row-main` is a grid with no gap. */}
+      <View style={[ui.rowMain, { gap: 0 }]} testID={`${testID}-main`}>
         <Text style={ui.rowTitle}>{title}</Text>
         <Text style={ui.rowSub}>{sub}</Text>
       </View>

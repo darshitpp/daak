@@ -1,56 +1,113 @@
 import React from 'react';
-import { View } from 'react-native';
+import { View, type ViewStyle } from 'react-native';
 import { colors } from '../theme';
 
 // The outline icons of the design add-sheet.html sprite (#i-photo, #i-file,
-// #i-folder, #i-right). react-native-svg is not a dependency, so each icon is
-// View elements at the design geometry (viewBox 24, stroke 1.75).
+// #i-folder, #i-right, #i-lock). react-native-svg is not a dependency, so each
+// icon is View elements at the design geometry (viewBox 24, stroke 1.75). A
+// box border is centred on the path, as an SVG stroke is. A straight path
+// segment is a bar that turns to the angle of the segment.
 const STROKE = 1.75;
 
 type IconProps = { size?: number; color?: string; testID?: string };
 
-/** #i-photo: a frame, a sun, and a hill line. */
+/** The helpers of one icon: `k` is the scale from the viewBox to points. */
+function geometry(size: number, color: string) {
+  const k = size / 24;
+  const sw = STROKE * k;
+  /** A box from x1,y1 to x2,y2. Its borders sit on the path lines. */
+  const box = (x1: number, y1: number, x2: number, y2: number, style: ViewStyle): ViewStyle => ({
+    position: 'absolute',
+    left: x1 * k - sw / 2,
+    top: y1 * k - sw / 2,
+    width: (x2 - x1) * k + sw,
+    height: (y2 - y1) * k + sw,
+    borderColor: color,
+    ...style,
+  });
+  /** A bar from x1,y1 to x2,y2, with round caps. */
+  const line = (x1: number, y1: number, x2: number, y2: number): ViewStyle => {
+    const len = Math.hypot(x2 - x1, y2 - y1) * k + sw;
+    const deg = Math.round((Math.atan2(y2 - y1, x2 - x1) * 180) / Math.PI);
+    return {
+      position: 'absolute',
+      left: ((x1 + x2) / 2) * k - len / 2,
+      top: ((y1 + y2) / 2) * k - sw / 2,
+      width: len,
+      height: sw,
+      borderRadius: sw / 2,
+      backgroundColor: color,
+      transform: [{ rotate: `${deg}deg` }],
+    };
+  };
+  return { k, sw, box, line };
+}
+
+/** #i-photo: a frame (3,4 18x16), a sun (9,10 r1.5), and the peak 7,20 16,11 21,16. */
 export function PhotoIcon({ size = 22, color = colors.fg, testID }: IconProps) {
-  const k = size / 24;
+  const { k, sw, box, line } = geometry(size, color);
   return (
     <View testID={testID} style={{ width: size, height: size }}>
-      <View style={{ position: 'absolute', left: 3 * k, top: 4 * k, width: 18 * k, height: 16 * k, borderWidth: STROKE, borderColor: color, borderRadius: 2 * k, overflow: 'hidden' }}>
-        <View style={{ position: 'absolute', left: 4 * k, top: 4 * k, width: 3 * k, height: 3 * k, borderRadius: 1.5 * k, borderWidth: STROKE, borderColor: color }} />
-        {/* The hill: the line from 21,16 to 7,20 of the design, cut by the frame. */}
-        <View style={{ position: 'absolute', left: 3 * k, top: 10 * k, width: 16 * k, height: STROKE, backgroundColor: color, transform: [{ rotate: '-45deg' }] }} />
-      </View>
+      <View style={box(3, 4, 21, 20, { borderWidth: sw, borderRadius: 2 * k + sw / 2 })} />
+      <View style={box(7.5, 8.5, 10.5, 11.5, { borderWidth: sw, borderRadius: 1.5 * k + sw / 2 })} />
+      <View style={line(7, 20, 16, 11)} />
+      <View style={line(16, 11, 21, 16)} />
     </View>
   );
 }
 
-/** #i-file: a page with a folded corner. */
+/** #i-file: a page with the top right corner cut on the diagonal 14,3 19,8, and the fold. */
 export function FileIcon({ size = 22, color = colors.fg, testID }: IconProps) {
-  const k = size / 24;
+  const { k, sw, box, line } = geometry(size, color);
+  const r = 2 * k + sw / 2;
   return (
     <View testID={testID} style={{ width: size, height: size }}>
-      <View style={{ position: 'absolute', left: 5 * k, top: 3 * k, width: 14 * k, height: 18 * k, borderWidth: STROKE, borderColor: color, borderRadius: 2 * k, borderTopRightRadius: 5 * k }} />
-      <View style={{ position: 'absolute', left: 14 * k - STROKE / 2, top: 3 * k, width: 5 * k, height: 5 * k, borderLeftWidth: STROKE, borderBottomWidth: STROKE, borderColor: color }} />
+      {/* The left side, the top to x 14, and the bottom to x 14. */}
+      <View style={box(5, 3, 14, 21, { borderLeftWidth: sw, borderTopWidth: sw, borderBottomWidth: sw, borderTopLeftRadius: r, borderBottomLeftRadius: r })} />
+      {/* The right side from y 8, and the rest of the bottom. */}
+      <View style={box(14, 8, 19, 21, { borderRightWidth: sw, borderBottomWidth: sw, borderBottomRightRadius: r })} />
+      <View style={line(14, 3, 19, 8)} />
+      {/* The fold: 14,3 down to 14,8, then to 19,8. */}
+      <View style={box(14, 3, 19, 8, { borderLeftWidth: sw, borderBottomWidth: sw })} />
     </View>
   );
 }
 
-/** #i-folder: a tab on top of a body. */
+/** #i-folder: the tab 3,5 to 9,5, the slope to 11,7, and the body to 21,19. */
 export function FolderIcon({ size = 22, color = colors.fg, testID }: IconProps) {
-  const k = size / 24;
+  const { k, sw, box, line } = geometry(size, color);
+  const r = 2 * k + sw / 2;
   return (
     <View testID={testID} style={{ width: size, height: size }}>
-      <View style={{ position: 'absolute', left: 3 * k, top: 5 * k, width: 8 * k, height: 4 * k, borderWidth: STROKE, borderBottomWidth: 0, borderColor: color, borderTopLeftRadius: 2 * k, borderTopRightRadius: 2 * k }} />
-      <View style={{ position: 'absolute', left: 3 * k, top: 7 * k, width: 18 * k, height: 12 * k, borderWidth: STROKE, borderColor: color, borderRadius: 2 * k }} />
+      {/* The left part: the tab top, the left side, and the bottom to x 9. */}
+      <View style={box(3, 5, 9, 19, { borderLeftWidth: sw, borderTopWidth: sw, borderBottomWidth: sw, borderTopLeftRadius: r, borderBottomLeftRadius: r })} />
+      <View style={line(9, 5, 11, 7)} />
+      {/* The right part: the body top from x 11, the right side, and the bottom. */}
+      <View style={box(11, 7, 21, 19, { borderTopWidth: sw, borderRightWidth: sw, borderBottomWidth: sw, borderTopRightRadius: r, borderBottomRightRadius: r })} />
+      <View style={box(9, 19, 11, 19, { height: sw, backgroundColor: color })} />
     </View>
   );
 }
 
-/** #i-right: a chevron that points right. */
+/** #i-right: the chevron 9,6 15,12 9,18. */
 export function ChevronRightIcon({ size = 18, color = colors.meta, testID }: IconProps) {
-  const k = size / 24;
+  const { line } = geometry(size, color);
   return (
-    <View testID={testID} style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center' }}>
-      <View style={{ width: 8.5 * k, height: 8.5 * k, marginRight: 3 * k, borderTopWidth: STROKE, borderRightWidth: STROKE, borderColor: color, transform: [{ rotate: '45deg' }] }} />
+    <View testID={testID} style={{ width: size, height: size }}>
+      <View style={line(9, 6, 15, 12)} />
+      <View style={line(15, 12, 9, 18)} />
+    </View>
+  );
+}
+
+/** #i-lock: the body 5,11 14x9 and the shackle 8,11 up to the arc of radius 4. */
+export function LockIcon({ size = 14, color = colors.muted, testID }: IconProps) {
+  const { k, sw, box } = geometry(size, color);
+  const arc = 4 * k + sw / 2;
+  return (
+    <View testID={testID} style={{ width: size, height: size }}>
+      <View style={box(8, 4, 16, 11, { borderLeftWidth: sw, borderTopWidth: sw, borderRightWidth: sw, borderTopLeftRadius: arc, borderTopRightRadius: arc })} />
+      <View style={box(5, 11, 19, 20, { borderWidth: sw, borderRadius: 2 * k + sw / 2 })} />
     </View>
   );
 }

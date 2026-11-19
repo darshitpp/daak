@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { BackHandler, Pressable, StyleSheet, Text, View } from 'react-native';
-import { ui } from '../theme';
+import { colors, radius, spacing, ui } from '../theme';
 
 /**
  * A bottom sheet over a scrim. The design uses it for Remove, Stop sending,
@@ -50,11 +50,33 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
   );
 }
 
-const styles = StyleSheet.create({ root: { flex: 1 } });
+const styles = StyleSheet.create({
+  root: { flex: 1 },
+  // Design add-sheet.html `.scrim`, `.sheet`, `.grab`, and `.sheet-title`. The app root
+  // is inside a SafeAreaView, so the bottom padding is the 12 above the safe area.
+  plainScrim: { backgroundColor: 'rgba(28, 28, 28, 0.45)' },
+  plainSheet: {
+    gap: 0,
+    paddingTop: spacing.sm,
+    paddingHorizontal: spacing.lg,
+    paddingBottom: 12,
+    borderTopWidth: 1,
+    borderTopColor: colors.border,
+    borderTopLeftRadius: radius.lg,
+    borderTopRightRadius: radius.lg,
+  },
+  grab: { width: 36, height: 4, alignSelf: 'center', marginTop: 4, marginBottom: 8, borderRadius: 4, backgroundColor: colors.meta },
+  plainTitle: { fontSize: 20, fontWeight: '600', letterSpacing: -0.2, lineHeight: 24, paddingTop: spacing.sm, paddingBottom: spacing.md, color: colors.fg },
+});
 
-export function Sheet({ open, title, onClose, children, actions }: {
+export function Sheet({ open, title, onClose, children, actions, variant = 'default' }: {
   open: boolean;
   title?: string;
+  /**
+   * `plain`: the Add menu look of the design. A grab handle and no close
+   * button. The scrim and the Android back button close it.
+   */
+  variant?: 'default' | 'plain';
   onClose: () => void;
   children?: React.ReactNode;
   actions?: React.ReactNode;
@@ -73,21 +95,29 @@ export function Sheet({ open, title, onClose, children, actions }: {
     return () => sub.remove();
   }, [open, onClose]);
 
+  const plain = variant === 'plain';
   const body = (
-    <View style={ui.scrim}>
+    <View testID="sheet-scrim-back" style={[ui.scrim, plain ? styles.plainScrim : null]}>
       <Pressable
         testID="sheet-scrim"
         accessibilityLabel="Close sheet"
         style={{ flex: 1 }}
         onPress={onClose}
       />
-      <View style={ui.sheet} accessibilityViewIsModal>
+      <View testID="sheet-body" style={[ui.sheet, plain ? styles.plainSheet : null]} accessibilityViewIsModal>
+        {plain ? (
+          <>
+            <View testID="sheet-grab" style={styles.grab} />
+            {title ? <Text style={styles.plainTitle} accessibilityRole="header">{title}</Text> : null}
+          </>
+        ) : (
         <View style={ui.sheetHead}>
           {title ? <Text style={[ui.h2, ui.fill]} accessibilityRole="header">{title}</Text> : <View style={ui.fill} />}
           <Pressable accessibilityRole="button" accessibilityLabel="Close" onPress={onClose} style={ui.iconbtn}>
             <Text style={ui.appbarGlyph}>×</Text>
           </Pressable>
         </View>
+        )}
         {children}
         {actions ? <View style={ui.stackSm}>{actions}</View> : null}
       </View>

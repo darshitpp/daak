@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { AppState, FlatList, Image, Pressable, Switch, Text, View } from 'react-native';
+import { AppState, BackHandler, FlatList, Image, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
 import { Btn, Note } from '../components/ds';
-import { PhotoIcon } from '../components/icons';
+import { LockIcon, PhotoIcon } from '../components/icons';
 import { colors, radius, spacing, ui } from '../theme';
 import { humanBytes } from './quarantine-facts';
 import type { MediaRef } from './ThreadScreen';
@@ -210,6 +210,15 @@ export function AlbumPicker({ host, onClose, onPickIndividual, onSend, onCancelS
     }
   };
 
+  // The Android back button closes the picker. The access step has no header bar.
+  useEffect(() => {
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      onClose();
+      return true;
+    });
+    return () => sub.remove();
+  }, [onClose]);
+
   const fallback = (
     <Btn label={FALLBACK} variant="ghost" block onPress={onPickIndividual} testID="album-fallback" />
   );
@@ -219,38 +228,59 @@ export function AlbumPicker({ host, onClose, onPickIndividual, onSend, onCancelS
 
   return (
     <View style={[ui.screen, { backgroundColor: colors.bg }]} testID="album-picker">
-      <View style={[ui.row, { padding: spacing.sm }]}>
-        <Pressable accessibilityRole="button" accessibilityLabel="Close" onPress={onClose} style={ui.iconbtn} testID="album-close">
-          <Text style={ui.appbarGlyph}>×</Text>
-        </Pressable>
-        <Text style={[ui.h3, ui.fill, { textAlign: 'center' }]} accessibilityRole="header">Photos or Videos</Text>
-        <View style={ui.iconbtn} />
-      </View>
+      {/* Design add-sheet.html screen 2 has no header bar. The fallback link and
+          the Android back button leave the access step. */}
+      {access !== null && !granted ? null : (
+        <View style={[ui.row, { padding: spacing.sm }]}>
+          <Pressable accessibilityRole="button" accessibilityLabel="Close" onPress={onClose} style={ui.iconbtn} testID="album-close">
+            <Text style={ui.appbarGlyph}>×</Text>
+          </Pressable>
+          <Text style={[ui.h3, ui.fill, { textAlign: 'center' }]} accessibilityRole="header">Photos or Videos</Text>
+          <View style={ui.iconbtn} />
+        </View>
+      )}
 
       {access === null ? (
         <View style={[ui.pad, ui.fill]}><Text style={ui.muted}>Reading your albums</Text></View>
       ) : !granted ? (
-        <View style={[ui.pad, ui.fill, { justifyContent: 'center' }, ui.stack]}>
-          <View
-            testID="album-access-icon"
-            style={[ui.iconTile, { width: 80, height: 80, borderRadius: radius.lg, alignSelf: 'center' }]}
-          >
-            <PhotoIcon size={36} />
+        // Design `.perm`: the text block in the middle, the buttons at the bottom.
+        <View style={perm.screen} testID="album-access">
+          <View style={perm.mid} testID="album-access-mid">
+            <View
+              testID="album-access-icon"
+              style={[ui.iconTile, { width: 80, height: 80, borderRadius: radius.lg }]}
+            >
+              <PhotoIcon size={36} />
+            </View>
+            <Text style={perm.h2} accessibilityRole="header">Daak needs access to your photos</Text>
+            <Text style={perm.p}>
+              {access === 'unavailable'
+                ? 'This device cannot show albums to Daak.'
+                : 'Access lets you send a whole album in one tap. Daak does not upload anything. Photos go only to your paired device.'}
+            </Text>
+            <View style={perm.lock}>
+              <LockIcon size={14} testID="album-lock" />
+              <Text style={perm.lockText}>End to end encrypted</Text>
+            </View>
           </View>
-          <Text style={[ui.h2, { textAlign: 'center' }]}>Daak needs access to your photos</Text>
-          <Text style={[ui.muted, { textAlign: 'center' }]}>
-            {access === 'unavailable'
-              ? 'This device cannot show albums to Daak.'
-              : 'Access lets you send a whole album in one tap. Daak uploads nothing to a server. Photos go only to your paired device. An item that is only in iCloud downloads over the internet first.'}
-          </Text>
-          <Text style={[ui.hint, { textAlign: 'center' }]}>End to end encrypted</Text>
-          {access === 'denied' && !asked ? (
-            <Btn label="Allow access" variant="primary" block onPress={() => void allow()} testID="album-allow" />
-          ) : null}
-          {access === 'denied' && asked && host.openSettings ? (
-            <Btn label="Open Settings" variant="primary" block onPress={host.openSettings} testID="album-settings" />
-          ) : null}
-          {fallback}
+          <View style={ui.stackSm}>
+            {/* The iCloud fact of the privacy text. It is not in the design, so it sits small above the buttons. */}
+            {access !== 'unavailable' ? (
+              <Text style={[perm.lockText, { textAlign: 'center' }]} testID="album-access-icloud">
+                An item that is only in iCloud downloads over the internet first.
+              </Text>
+            ) : null}
+            {access === 'denied' && !asked ? (
+              <Btn label="Allow access" variant="primary" block onPress={() => void allow()} testID="album-allow" />
+            ) : null}
+            {access === 'denied' && asked && host.openSettings ? (
+              <Btn label="Open Settings" variant="primary" block onPress={host.openSettings} testID="album-settings" />
+            ) : null}
+            {/* `.linkbtn`: a 14 px underlined text link. */}
+            <Pressable accessibilityRole="link" onPress={onPickIndividual} style={perm.link} testID="album-fallback">
+              <Text style={perm.linkText}>{FALLBACK}</Text>
+            </Pressable>
+          </View>
         </View>
       ) : (
         <>
@@ -316,6 +346,19 @@ export function AlbumPicker({ host, onClose, onPickIndividual, onSend, onCancelS
     </View>
   );
 }
+
+// Design add-sheet.html `.perm`, `.perm-mid`, `.perm h2`, `.perm p`, `.perm-lock`, and `.linkbtn`.
+// The app root is inside a SafeAreaView, so the paddings are the parts above the safe areas.
+const perm = StyleSheet.create({
+  screen: { flex: 1, paddingTop: 24, paddingHorizontal: 24, paddingBottom: 16 },
+  mid: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 16 },
+  h2: { fontSize: 24, fontWeight: '600', letterSpacing: -0.48, lineHeight: 28.8, maxWidth: 300, textAlign: 'center', color: colors.fg },
+  p: { fontSize: 16, lineHeight: 24, color: colors.fg2, maxWidth: 310, textAlign: 'center' },
+  lock: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  lockText: { fontSize: 12, color: colors.muted },
+  link: { minHeight: 44, padding: 8, marginTop: 2, alignSelf: 'center', justifyContent: 'center' },
+  linkText: { fontSize: 14, color: colors.fg, textDecorationLine: 'underline' },
+});
 
 const tabStyle = (on: boolean) => ({
   minHeight: 44,

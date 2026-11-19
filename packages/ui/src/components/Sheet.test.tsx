@@ -1,7 +1,8 @@
 import React from 'react';
-import { BackHandler, Modal, Text, View } from 'react-native';
+import { BackHandler, Modal, StyleSheet, Text, View } from 'react-native';
 import { fireEvent, render, screen, within } from '@testing-library/react-native';
 import { Sheet, SheetProvider } from './Sheet';
+import { colors } from '../theme';
 
 // react-native-macos 0.83 compiles the whole Fabric Modal host view out
 // (`#if !TARGET_OS_OSX`). A Modal on the Mac crashed the app when a pairing was
@@ -129,3 +130,39 @@ it('closes from the close button and from the scrim', () => {
   expect(onClose).toHaveBeenCalledTimes(2);
 });
 
+
+// Design add-sheet.html `.sheet`, `.grab`, `.sheet-title`, and `.scrim`: the plain sheet of the Add menu.
+describe('the plain sheet', () => {
+  const flat = (el: { props: { style?: unknown } }): Record<string, unknown> => StyleSheet.flatten(el.props.style as never) ?? {};
+  const all = { includeHiddenElements: true };
+
+  it('has a grab handle, no close button, and the scrim still closes it', () => {
+    const onClose = jest.fn();
+    render(<Sheet open variant="plain" title="Add" onClose={onClose}><Text>rows</Text></Sheet>);
+    expect(screen.queryByLabelText('Close')).toBeNull();
+    expect(flat(screen.getByTestId('sheet-grab'))).toMatchObject({
+      width: 36, height: 4, borderRadius: 4, backgroundColor: colors.meta, marginTop: 4, marginBottom: 8, alignSelf: 'center',
+    });
+    const scrim = screen.getByTestId('sheet-scrim', all);
+    expect(scrim.props.accessibilityLabel).toBe('Close sheet');
+    fireEvent.press(scrim);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses the design padding, border, scrim, and title values', () => {
+    render(<Sheet open variant="plain" title="Add" onClose={() => {}}><Text>rows</Text></Sheet>);
+    expect(flat(screen.getByTestId('sheet-body'))).toMatchObject({
+      paddingTop: 8, paddingHorizontal: 16, paddingBottom: 12, borderTopWidth: 1, borderTopColor: colors.border, gap: 0,
+    });
+    expect(flat(screen.getByTestId('sheet-scrim-back', all))).toMatchObject({ backgroundColor: 'rgba(28, 28, 28, 0.45)' });
+    expect(flat(screen.getByText('Add'))).toMatchObject({
+      fontSize: 20, fontWeight: '600', letterSpacing: -0.2, lineHeight: 24, paddingTop: 8, paddingBottom: 12,
+    });
+  });
+
+  it('the default sheet keeps its close button', () => {
+    render(<Sheet open title="T" onClose={() => {}} />);
+    expect(screen.getByLabelText('Close')).toBeTruthy();
+    expect(screen.queryByTestId('sheet-grab')).toBeNull();
+  });
+});

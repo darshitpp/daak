@@ -1,5 +1,5 @@
 import React from 'react';
-import { AppState } from 'react-native';
+import { AppState, BackHandler, StyleSheet } from 'react-native';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 import type { DeviceInfo } from '@daak/core';
 import { EngineProvider } from '../EngineContext';
@@ -7,6 +7,7 @@ import { fakeEngine } from '../testing/fakeEngine';
 import { ToastProvider } from '../components/Toast';
 import { ALBUM_WINDOW, AlbumPicker, type Album, type AlbumAccess, type AlbumHost } from './AlbumPicker';
 import { ThreadScreen, largeSendError, type MediaRef } from './ThreadScreen';
+import { colors } from '../theme';
 
 const MIB = 1024 * 1024;
 const FALLBACK = 'Choose individual photos instead';
@@ -61,12 +62,52 @@ describe('AlbumPicker', () => {
     expect(screen.getByText('End to end encrypted')).toBeTruthy();
   });
 
+  // Design add-sheet.html screen 2 (`.perm`): exact values.
+  it('the access step has no header bar and uses the design layout and text', async () => {
+    const flat = (el: { props: { style?: unknown } }): Record<string, unknown> => StyleSheet.flatten(el.props.style as never) ?? {};
+    const { host } = makeHost({ state: 'denied' });
+    mountPicker(host);
+    const h = await screen.findByText('Daak needs access to your photos');
+    expect(screen.queryByTestId('album-close')).toBeNull();
+    expect(screen.queryByText('Photos or Videos')).toBeNull();
+    expect(flat(screen.getByTestId('album-access'))).toMatchObject({ paddingTop: 24, paddingHorizontal: 24, paddingBottom: 16 });
+    expect(flat(screen.getByTestId('album-access-mid'))).toMatchObject({ flex: 1, alignItems: 'center', justifyContent: 'center', gap: 16 });
+    expect(flat(h)).toMatchObject({ fontSize: 24, fontWeight: '600', letterSpacing: -0.48, lineHeight: 28.8, maxWidth: 300, textAlign: 'center' });
+    const body = screen.getByText('Access lets you send a whole album in one tap. Daak does not upload anything. Photos go only to your paired device.');
+    expect(flat(body)).toMatchObject({ fontSize: 16, lineHeight: 24, color: colors.fg2, maxWidth: 310, textAlign: 'center' });
+    expect(flat(screen.getByText('End to end encrypted'))).toMatchObject({ fontSize: 12, color: colors.muted });
+    expect(flat(screen.getByTestId('album-lock'))).toMatchObject({ width: 14, height: 14 });
+    // `.linkbtn`: a 14 px underlined text link, not a bordered button.
+    const link = screen.getByTestId('album-fallback');
+    expect(flat(link)).toMatchObject({ minHeight: 44, padding: 8, alignSelf: 'center' });
+    expect(flat(link).borderWidth).toBeUndefined();
+    expect(flat(screen.getByText(FALLBACK))).toMatchObject({ fontSize: 14, textDecorationLine: 'underline', color: colors.fg });
+    // The iCloud privacy fact stays, in the bottom block above the buttons.
+    expect(screen.getByTestId('album-access-icloud')).toHaveTextContent('An item that is only in iCloud downloads over the internet first.');
+  });
+
+  it('the Android back button closes the picker', async () => {
+    const handlers: (() => boolean)[] = [];
+    const spy = jest.spyOn(BackHandler, 'addEventListener').mockImplementation((_e, h) => {
+      handlers.push(h as () => boolean);
+      return { remove: () => { handlers.splice(handlers.indexOf(h as () => boolean), 1); } };
+    });
+    const { host } = makeHost({ state: 'denied' });
+    const props = mountPicker(host);
+    await screen.findByText('Daak needs access to your photos');
+    expect(handlers).toHaveLength(1);
+    expect(handlers[0]()).toBe(true);
+    expect(props.onClose).toHaveBeenCalledTimes(1);
+    spy.mockRestore();
+  });
+
   it('denied, limited, and full states', async () => {
     // Denied: the permission step. Allow access asks the OS.
     const d = makeHost({ state: 'denied' });
     mountPicker(d.host);
     await screen.findByText('Daak needs access to your photos');
-    expect(screen.getByText(/Daak uploads nothing to a server\. Photos go only to your paired device\. An item that is only in iCloud downloads over the internet first\./)).toBeTruthy();
+    expect(screen.getByText('Access lets you send a whole album in one tap. Daak does not upload anything. Photos go only to your paired device.')).toBeTruthy();
+    expect(screen.getByText('An item that is only in iCloud downloads over the internet first.')).toBeTruthy();
     expect(screen.queryByTestId('album-card-a0')).toBeNull();
     d.setState('full');
     fireEvent.press(screen.getByTestId('album-allow'));
