@@ -787,7 +787,13 @@ RCT_EXPORT_METHOD(pickDocuments : (BOOL)multiple resolve : (RCTPromiseResolveBlo
     NSStatusItem *statusItem = (NSStatusItem *)[trayClass performSelector:statusItemSelector];
     anchorView = statusItem.button;
   }
-  NSWindow *window = anchorView.window ?: NSApp.keyWindow ?: NSApp.mainWindow;
+  // The visible app window comes first. The status item window always exists and
+  // sits at the top of the screen, so a sheet on it opened the panel there and a
+  // Cancel never settled the pick (device test 2026-11-19). The status item
+  // stays the fallback for the menu-bar-only run, where no app window is up.
+  NSWindow *dash = NSApp.mainWindow ?: NSApp.keyWindow;
+  if (dash != nil && !(dash.isVisible && dash.canBecomeMainWindow)) dash = nil;
+  NSWindow *window = dash ?: anchorView.window ?: NSApp.keyWindow ?: NSApp.mainWindow;
 
   // One reader for both shapes, so the sheet and the modal arm cannot disagree
   // about paths, order, or what a Cancel means.

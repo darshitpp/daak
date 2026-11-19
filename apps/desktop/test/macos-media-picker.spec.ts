@@ -149,6 +149,21 @@ describe('the macOS PHPicker native source', () => {
     expect(head).not.toMatch(/dismissViewController/);
   });
 
+  it('attaches the Files or Folders panel to the visible app window, not to the status item window', () => {
+    // Device test 2026-11-19: the panel opened at the top of the screen and a Cancel left the
+    // composer at Preparing. anchorView.window is the status item window and it always exists,
+    // so it was chosen before the real window.
+    const body = objcMethod('pickDocuments');
+    const main = body.indexOf('canBecomeMainWindow');
+    const choose = body.search(/NSWindow \*window\s*=/);
+    expect(main).toBeGreaterThan(-1);
+    expect(choose).toBeGreaterThan(-1);
+    const line = body.slice(choose, body.indexOf(';', choose));
+    // A visible main window comes first. The status item window is only the fallback.
+    expect(line.indexOf('anchorView.window')).toBeGreaterThan(line.indexOf('dash') > -1 ? line.indexOf('dash') : -1);
+    expect(line).not.toMatch(/^NSWindow \*window\s*=\s*anchorView\.window/);
+  });
+
   it('uses PHPickerViewController for images and videos and caps the count at 8000', () => {
     const body = objcMethod('pickMedia');
     expect(share).toMatch(/#import <PhotosUI\/PhotosUI\.h>/);
