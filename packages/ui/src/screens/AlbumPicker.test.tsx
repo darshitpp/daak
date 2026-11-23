@@ -10,14 +10,14 @@ import { ThreadScreen, largeSendError, type MediaRef } from './ThreadScreen';
 import { colors } from '../theme';
 
 const MIB = 1024 * 1024;
-const FALLBACK = 'Choose individual photos instead';
+const FALLBACK = 'Pick individual photos';
 const ICLOUD_HINT = 'Daak downloads them from iCloud first. This download uses the internet, not only your local network.';
 const TOO_MANY = 'This album has more than 8000 items. Open the album and pick fewer.';
 
 const albumsOf = (n: number): Album[] =>
   Array.from({ length: n }, (_, i) => ({ id: `a${i}`, name: `Album ${i}`, count: 10 + i, bytes: (10 + i) * MIB }));
 
-function makeHost(opts: { state?: AlbumAccess; albums?: Album[]; refs?: MediaRef[] } = {}) {
+function makeHost(opts: { state?: AlbumAccess; albums?: Album[]; refs?: MediaRef[]; iCloud?: boolean } = {}) {
   let state: AlbumAccess = opts.state ?? 'full';
   const host = {
     access: jest.fn(async () => state),
@@ -25,6 +25,7 @@ function makeHost(opts: { state?: AlbumAccess; albums?: Album[]; refs?: MediaRef
     list: jest.fn(async () => opts.albums ?? albumsOf(3)),
     refs: jest.fn(async (_id: string, _o?: { skipICloud?: boolean }) => opts.refs ?? [{ token: 't1', name: 'a.jpg', size: MIB }]),
     openSettings: jest.fn(),
+    ...(opts.iCloud === undefined ? {} : { iCloud: opts.iCloud }),
   };
   return { host, setState: (s: AlbumAccess) => { state = s; } };
 }
@@ -77,13 +78,12 @@ describe('AlbumPicker', () => {
     expect(flat(body)).toMatchObject({ fontSize: 16, lineHeight: 24, color: colors.fg2, maxWidth: 310, textAlign: 'center' });
     expect(flat(screen.getByText('End to end encrypted'))).toMatchObject({ fontSize: 12, color: colors.muted });
     expect(flat(screen.getByTestId('album-lock'))).toMatchObject({ width: 14, height: 14 });
-    // `.linkbtn`: a 14 px underlined text link, not a bordered button.
-    const link = screen.getByTestId('album-fallback');
-    expect(flat(link)).toMatchObject({ minHeight: 44, padding: 8, alignSelf: 'center' });
-    expect(flat(link).borderWidth).toBeUndefined();
-    expect(flat(screen.getByText(FALLBACK))).toMatchObject({ fontSize: 14, textDecorationLine: 'underline', color: colors.fg });
-    // The iCloud privacy fact stays, in the bottom block above the buttons.
-    expect(screen.getByTestId('album-access-icloud')).toHaveTextContent('An item that is only in iCloud downloads over the internet first.');
+    // One ghost block button, not a text link.
+    expect(screen.getAllByTestId('album-fallback')).toHaveLength(1);
+    expect(screen.getByText(FALLBACK)).toBeTruthy();
+    expect(screen.queryByText('Choose individual photos instead')).toBeNull();
+    // The iCloud text is for a host with `iCloud: true` only.
+    expect(screen.queryByTestId('album-access-icloud')).toBeNull();
   });
 
   // Wave 4: iOS has no back button. A small muted Cancel at the top left closes
@@ -128,7 +128,7 @@ describe('AlbumPicker', () => {
 
   it('denied, limited, and full states', async () => {
     // Denied: the permission step. Allow access asks the OS.
-    const d = makeHost({ state: 'denied' });
+    const d = makeHost({ state: 'denied', iCloud: true });
     mountPicker(d.host);
     await screen.findByText('Daak needs access to your photos');
     expect(screen.getByText('Access lets you send a whole album in one tap. Daak does not upload anything. Photos go only to your paired device.')).toBeTruthy();
@@ -163,6 +163,35 @@ describe('AlbumPicker', () => {
     await screen.findByTestId('album-card-a0');
     expect(screen.queryByTestId('album-limited-banner')).toBeNull();
     expect(screen.queryByText('Daak needs access to your photos')).toBeNull();
+  });
+
+  it('the album screen has no tab and no Open album button, and one fallback button', async () => {
+    const { host } = makeHost();
+    const props = mountPicker(host);
+    await screen.findByTestId('album-card-a0');
+    expect(screen.queryByTestId('album-tab-albums')).toBeNull();
+    expect(screen.queryByTestId('album-tab-all')).toBeNull();
+    expect(screen.queryByText('All photos')).toBeNull();
+    expect(screen.queryByTestId('album-open')).toBeNull();
+    expect(screen.queryByText('Open album to pick some')).toBeNull();
+    expect(screen.getAllByTestId('album-fallback')).toHaveLength(1);
+    fireEvent.press(screen.getByTestId('album-fallback'));
+    expect(props.onPickIndividual).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([undefined, false])('iCloud %s shows no iCloud text and no skip switch', async (iCloud) => {
+    const refs: MediaRef[] = [{ token: 't2', name: 'b.jpg', size: MIB, iCloud: true }];
+    const d = makeHost({ state: 'denied', iCloud });
+    mountPicker(d.host);
+    await screen.findByText('Daak needs access to your photos');
+    expect(screen.queryByTestId('album-access-icloud')).toBeNull();
+    screen.unmount();
+    const f = makeHost({ albums: [{ id: 'trip', name: 'Trip', count: 2, bytes: 2 * MIB }], refs, iCloud });
+    mountPicker(f.host);
+    fireEvent.press(await screen.findByTestId('album-card-trip'));
+    await waitFor(() => expect(f.host.refs).toHaveBeenCalled());
+    expect(screen.queryByTestId('album-icloud')).toBeNull();
+    expect(screen.queryByTestId('album-skip-icloud')).toBeNull();
   });
 
   it('the fallback link shows in every state', async () => {
@@ -201,7 +230,7 @@ describe('AlbumPicker', () => {
     fireEvent.press(screen.getByTestId('album-send'));
     expect(props.onSend).not.toHaveBeenCalled();
     // The link opens the system picker, so the user can pick fewer.
-    fireEvent.press(screen.getByText('Open album to pick some'));
+    fireEvent.press(screen.getByTestId('album-fallback'));
     expect(props.onPickIndividual).toHaveBeenCalledTimes(1);
 
     fireEvent.press(screen.getByTestId('album-card-max'));
@@ -221,7 +250,7 @@ describe('AlbumPicker', () => {
       { token: 't1', name: 'a.jpg', size: MIB },
       { token: 't2', name: 'b.jpg', size: MIB, iCloud: true },
     ];
-    const { host } = makeHost({ albums: [{ id: 'trip', name: 'Trip', count: 124, bytes: 1.8 * 1024 ** 3 }], refs });
+    const { host } = makeHost({ albums: [{ id: 'trip', name: 'Trip', count: 124, bytes: 1.8 * 1024 ** 3 }], refs, iCloud: true });
     const props = mountPicker(host);
     fireEvent.press(await screen.findByTestId('album-card-trip'));
     await screen.findByText('Send album "Trip" · 124 items · 1.8 GB');
@@ -237,8 +266,7 @@ describe('AlbumPicker', () => {
     await waitFor(() => expect(props.onSend).toHaveBeenCalledTimes(1));
     expect(host.refs).toHaveBeenLastCalledWith('trip', { skipICloud: true });
     await waitFor(() => expect(props.onClose).toHaveBeenCalledTimes(1));
-    // Open album to pick some opens the system picker.
-    fireEvent.press(screen.getByText('Open album to pick some'));
+    fireEvent.press(screen.getByTestId('album-fallback'));
     expect(props.onPickIndividual).toHaveBeenCalledTimes(1);
   });
 

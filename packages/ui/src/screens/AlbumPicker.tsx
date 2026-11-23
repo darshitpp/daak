@@ -24,13 +24,15 @@ export type AlbumHost = {
   refs: (albumId: string, opts?: { skipICloud?: boolean }) => Promise<MediaRef[]>;
   /** Opens the system settings of the app. Without it the denied state has the fallback link only. */
   openSettings?: () => void;
+  /** True when an item can wait for iCloud. The screen shows the iCloud text and the skip switch only then. */
+  iCloud?: boolean;
 };
 
 /** The grid draws at most this count of cards at first, and adds at most this count in one step. */
 export const ALBUM_WINDOW = 12;
 const COLUMNS = 2;
 
-const FALLBACK = 'Choose individual photos instead';
+const FALLBACK = 'Pick individual photos';
 
 /**
  * The most items of one album send: 8 items in each batch
@@ -50,7 +52,7 @@ function sendLabel(a: Album): string {
 }
 
 /**
- * A picker for a whole album. "All photos" and the two links open the system
+ * A picker for a whole album. The fallback button opens the system
  * picker (`onPickIndividual`), so a user who denies access can still send.
  * The picker reads the access again when the app comes back to the foreground
  * and before each action. A loss of access ends a staging that runs.
@@ -270,7 +272,7 @@ export function AlbumPicker({ host, onClose, onPickIndividual, onSend, onCancelS
           </View>
           <View style={ui.stackSm}>
             {/* The iCloud fact of the privacy text. It is not in the design, so it sits small above the buttons. */}
-            {access !== 'unavailable' ? (
+            {access !== 'unavailable' && host.iCloud === true ? (
               <Text style={[perm.lockText, { textAlign: 'center' }]} testID="album-access-icloud">
                 An item that is only in iCloud downloads over the internet first.
               </Text>
@@ -281,22 +283,11 @@ export function AlbumPicker({ host, onClose, onPickIndividual, onSend, onCancelS
             {access === 'denied' && asked && host.openSettings ? (
               <Btn label="Open Settings" variant="primary" block onPress={host.openSettings} testID="album-settings" />
             ) : null}
-            {/* `.linkbtn`: a 14 px underlined text link. */}
-            <Pressable accessibilityRole="link" onPress={onPickIndividual} style={perm.link} testID="album-fallback">
-              <Text style={perm.linkText}>{FALLBACK}</Text>
-            </Pressable>
+            {fallback}
           </View>
         </View>
       ) : (
         <>
-          <View style={[ui.row, { borderBottomWidth: 1, borderColor: colors.border }]} accessibilityRole="tablist">
-            <Pressable accessibilityRole="tab" accessibilityState={{ selected: true }} style={[ui.fill, tabStyle(true)]} testID="album-tab-albums">
-              <Text style={ui.rowTitle}>Albums</Text>
-            </Pressable>
-            <Pressable accessibilityRole="tab" accessibilityState={{ selected: false }} onPress={onPickIndividual} style={[ui.fill, tabStyle(false)]} testID="album-tab-all">
-              <Text style={ui.muted}>All photos</Text>
-            </Pressable>
-          </View>
           {access === 'limited' ? (
             <Pressable accessibilityRole="button" onPress={host.openSettings} disabled={!host.openSettings} testID="album-limited-banner" style={{ padding: spacing.md }}>
               <Note body="Daak can see only the photos you allowed. Change in Settings." />
@@ -319,7 +310,7 @@ export function AlbumPicker({ host, onClose, onPickIndividual, onSend, onCancelS
             )}
           />
           <View style={[ui.stackSm, { padding: spacing.lg, borderTopWidth: 1, borderColor: colors.border }]}>
-            {cloudCount > 0 ? (
+            {host.iCloud === true && cloudCount > 0 ? (
               <>
                 {/* A count from the refs, not a live download state. */}
                 <View testID="album-icloud">
@@ -343,7 +334,6 @@ export function AlbumPicker({ host, onClose, onPickIndividual, onSend, onCancelS
               onPress={() => void send()}
               testID="album-send"
             />
-            <Btn label="Open album to pick some" variant="ghost" block onPress={onPickIndividual} testID="album-open" />
             {fallback}
           </View>
         </>
@@ -352,7 +342,7 @@ export function AlbumPicker({ host, onClose, onPickIndividual, onSend, onCancelS
   );
 }
 
-// Design add-sheet.html `.perm`, `.perm-mid`, `.perm h2`, `.perm p`, `.perm-lock`, and `.linkbtn`.
+// Design add-sheet.html `.perm`, `.perm-mid`, `.perm h2`, `.perm p`, and `.perm-lock`.
 // The app root is inside a SafeAreaView, so the paddings are the parts above the safe areas.
 const perm = StyleSheet.create({
   screen: { flex: 1, paddingTop: 24, paddingHorizontal: 24, paddingBottom: 16 },
@@ -361,18 +351,8 @@ const perm = StyleSheet.create({
   p: { fontSize: 16, lineHeight: 24, color: colors.fg2, maxWidth: 310, textAlign: 'center' },
   lock: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   lockText: { fontSize: 12, color: colors.muted },
-  link: { minHeight: 44, padding: 8, marginTop: 2, alignSelf: 'center', justifyContent: 'center' },
-  linkText: { fontSize: 14, color: colors.fg, textDecorationLine: 'underline' },
   cancel: { position: 'absolute', top: 0, left: 8, minHeight: 44, paddingHorizontal: 8, justifyContent: 'center', zIndex: 1 },
   cancelText: { fontSize: 14, color: colors.muted },
-});
-
-const tabStyle = (on: boolean) => ({
-  minHeight: 44,
-  alignItems: 'center' as const,
-  justifyContent: 'center' as const,
-  borderBottomWidth: 2,
-  borderColor: on ? colors.fg : 'transparent',
 });
 
 function AlbumCard({ album, selected, onPress }: { album: Album; selected: boolean; onPress: () => void }) {

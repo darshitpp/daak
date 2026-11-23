@@ -105,6 +105,8 @@ const albumHost: AlbumHost = {
   request: requestAlbumAccess,
   list: listAlbums,
   refs: albumRefs,
+  // Only iOS can hold an item in iCloud. The shared screen has no platform check.
+  iCloud: Platform.OS === 'ios',
   openSettings: () => {
     void Promise.resolve(Linking.openSettings()).catch(() => {});
   },

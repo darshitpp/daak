@@ -1403,7 +1403,7 @@ export function ThreadScreen({
   const menuRows = (compact: boolean) => (
     <>
       {/* With album access the row opens the album picker. It asks for access first,
-          and its link "Choose individual photos instead" opens the system picker. */}
+          and its button "Pick individual photos" opens the system picker. */}
       {media ? <MenuRow compact={compact} icon="photo" title="Photos or Videos" sub="From your library" onPress={canAlbums ? openAlbums : pickMedia} testID="pick-menu-photos" /> : null}
       {pickFilesOrFolders ? (
         <MenuRow compact={compact} icon="folder" title="Files or Folders" sub="Pick anything" onPress={pickAnything} testID="pick-menu-anything" />
