@@ -5,6 +5,7 @@ import {
   BackgroundHint,
   EngineProvider,
   Note,
+  SheetProvider,
   ToastProvider,
   type BlockerHost,
   type IncompatiblePeer,
@@ -367,6 +368,8 @@ export default function App() {
       <EngineProvider engine={engine}>
         {/* The phone design shows the toast as a full-width bar. */}
         <ToastProvider layout="bar">
+        {/* Draws each Sheet over the whole window. Without it a sheet draws inside its bubble. */}
+        <SheetProvider>
         {fault === null ? null : (
           <View style={{ padding: 16, paddingBottom: 0 }}>
             <Note
@@ -490,6 +493,7 @@ export default function App() {
           settingsHost={settingsHost}
         />
         ) : null}
+        </SheetProvider>
         </ToastProvider>
       </EngineProvider>
     </SafeAreaView>
