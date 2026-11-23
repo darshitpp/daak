@@ -42,6 +42,26 @@ export async function makeThumbnail(path: string): Promise<string | null> {
   }
 }
 
+/**
+ * Makes the thumbnail of a picked copy, waits for it, then calls `discard`.
+ * The native side names the thumbnail from the path alone, so the preview
+ * finds it after the copy is gone. A failed thumbnail never stops the delete.
+ * Both hosts (`discardPickedCopy` here and the macOS media host) call it. It
+ * rejects only when `discard` rejects.
+ */
+export async function thumbnailThenDiscard(
+  path: string,
+  discard: (path: string) => Promise<void>,
+  make: (path: string) => Promise<string | null> = makeThumbnail,
+): Promise<void> {
+  try {
+    await make(path);
+  } catch {
+    // No thumbnail. The tile shows. The copy is deleted anyway.
+  }
+  await discard(path);
+}
+
 type ThumbDiscard = TurboModule & { discardThumbnail?: (path: string) => Promise<void> };
 
 /**

@@ -1,4 +1,5 @@
 import NativeDaakFsPaths from '@daak/rn-fspaths';
+import { thumbnailThenDiscard } from './thumbnail';
 
 /**
  * Every path this returns is inside the app sandbox. The engine's data dir is
@@ -538,13 +539,17 @@ export async function freeBytes(): Promise<number> {
 }
 
 /**
- * Delete the private copy that `pickFolder` made. Never rejects: it is cleanup
+ * Make the thumbnail of the private copy, then delete the copy. The sent item
+ * keeps the copy path as its source path, and the preview asks for a thumbnail
+ * of that path after the copy is gone. Never rejects: it is cleanup
  * and runs from a handler that must not die. A copy that stays is removed by
  * `sweepPickedCopies` at the next start.
  */
 export async function discardPickedCopy(path: string): Promise<void> {
   try {
-    await NativeDaakFsPaths.discardPickedCopy?.(path);
+    await thumbnailThenDiscard(path, async (p) => {
+      await NativeDaakFsPaths.discardPickedCopy?.(p);
+    });
   } catch {
     // The sweep at the next start removes the copy.
   }

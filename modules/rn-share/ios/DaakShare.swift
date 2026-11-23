@@ -1232,17 +1232,29 @@ enum DaakThumb {
   /// Calls `done` exactly once, when the decode really ends.
   private static func render(_ path: String, job: Job, done: @escaping (String?) -> Void) {
     let fm = FileManager.default
-    guard let file = resolve(path),
-          let attrs = try? fm.attributesOfItem(atPath: file.path),
+    let dir = fm.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+      .appendingPathComponent("thumbs", isDirectory: true)
+    try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+    // A copy under daak-send has a name from its path alone. The check is
+    // lexical, so it runs before any file is read.
+    let sendName = sendCopyName(path, sendRoot: sendRoot())
+    guard let file = resolve(path) else {
+      // The copy is deleted after the send. Its thumbnail stays.
+      guard let sendName else { return done(nil) }
+      let kept = dir.appendingPathComponent(sendName)
+      guard let keptSize = (try? fm.attributesOfItem(atPath: kept.path))?[.size] as? NSNumber,
+            keptSize.int64Value > 0
+      else { return done(nil) }
+      try? fm.setAttributes([.modificationDate: Date()], ofItemAtPath: kept.path)
+      return done(kept.absoluteString)
+    }
+    guard let attrs = try? fm.attributesOfItem(atPath: file.path),
           let size = (attrs[.size] as? NSNumber)?.int64Value,
           let mtime = attrs[.modificationDate] as? Date,
           let kind = sniff(header(file))
     else { return done(nil) }
-    let dir = fm.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-      .appendingPathComponent("thumbs", isDirectory: true)
-    try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
     let millis = Int64((mtime.timeIntervalSince1970 * 1000).rounded())
-    let out = dir.appendingPathComponent(cacheName(file.path, size: size, mtime: millis))
+    let out = dir.appendingPathComponent(sendName ?? cacheName(file.path, size: size, mtime: millis))
     if let made = (try? fm.attributesOfItem(atPath: out.path))?[.size] as? NSNumber,
        made.int64Value > 0 {
       // The sweep deletes a thumbnail that nobody used for 7 days.
@@ -1280,6 +1292,12 @@ enum DaakThumb {
     guard let buf = realpath(path, nil) else { return nil }
     defer { free(buf) }
     return String(cString: buf)
+  }
+
+  /// `<caches>/daak-send`: the parent of every picked copy.
+  private static func sendRoot() -> URL {
+    FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+      .appendingPathComponent("daak-send", isDirectory: true)
   }
 
   /// The roots that makeThumbnail reads: the receive store (its `staging` dir is
@@ -1321,6 +1339,52 @@ enum DaakThumb {
   /// exists. So drop it on both sides of a compare (see DaakFsPaths).
   private static func withoutPrivate(_ path: String) -> String {
     path.hasPrefix("/private/") ? String(path.dropFirst("/private".count)) : path
+  }
+
+  /// `<caches>/thumbs` holds at most this many bytes after each write.
+  static let thumbDirCapBytes: Int64 = 10 * 1024 * 1024
+
+  /// The cache name of a copy under `sendRoot` (`<caches>/daak-send`), or nil.
+  /// The name comes from the path alone: the uuid folder makes the path unique,
+  /// so the name stays the same after the copy is deleted. The check is
+  /// lexical, so it reads no file. The path must be absolute, with no NUL and no
+  /// `.` or `..` part, and at least a uuid folder and a name below the root. The
+  /// root matches by its given path or by its resolved path.
+  static func sendCopyName(_ path: String, sendRoot: URL) -> String? {
+    guard path.hasPrefix("/"), !path.contains("\u{0}") else { return nil }
+    func parts(_ p: String) -> [String] { p.split(separator: "/").map(String.init) }
+    let given = parts(path)
+    if given.contains("..") || given.contains(".") { return nil }
+    var roots = [parts(sendRoot.path)]
+    if let real = realPath(sendRoot.path) { roots.append(parts(real)) }
+    guard roots.contains(where: { given.count >= $0.count + 2 && Array(given[0..<$0.count]) == $0 })
+    else { return nil }
+    let digest = SHA256.hash(data: Data("send\u{0}\(given.joined(separator: "/"))".utf8))
+    return String(digest.map { String(format: "%02x", $0) }.joined().prefix(32)) + ".jpg"
+  }
+
+  /// Deletes the files of `dir` with the oldest modified time first, until the
+  /// files total `cap` bytes or less. It never deletes `keep`. A `.tmp` file is
+  /// a write that runs now, so it stays and does not count.
+  static func trim(_ dir: URL, cap: Int64, keep: URL) {
+    let fm = FileManager.default
+    guard let names = try? fm.contentsOfDirectory(atPath: dir.path) else { return }
+    var files: [(url: URL, size: Int64, mtime: Date)] = []
+    var total: Int64 = 0
+    for name in names where !name.hasSuffix(".tmp") {
+      let url = dir.appendingPathComponent(name)
+      guard let attrs = try? fm.attributesOfItem(atPath: url.path),
+            attrs[.type] as? FileAttributeType == .typeRegular
+      else { continue }
+      let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+      total += size
+      files.append((url, size, attrs[.modificationDate] as? Date ?? .distantPast))
+    }
+    for file in files.sorted(by: { $0.mtime < $1.mtime }) {
+      if total <= cap { return }
+      if file.url.path == keep.path { continue }
+      if (try? fm.removeItem(at: file.url)) != nil { total -= file.size }
+    }
   }
 
   /// The first 32 hex digits of SHA-256 over the canonical path, the size, and
@@ -1418,6 +1482,7 @@ enum DaakThumb {
     guard CGImageDestinationFinalize(dest) else { return nil }
     // A second call for the same file can win the move. Its file is the same.
     if (try? fm.moveItem(at: tmp, to: out)) == nil && !fm.fileExists(atPath: out.path) { return nil }
+    trim(out.deletingLastPathComponent(), cap: thumbDirCapBytes, keep: out)
     return out.absoluteString
   }
 }

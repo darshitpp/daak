@@ -108,6 +108,26 @@ describe('the macOS media host', () => {
     await expect(desktopMedia(fake()).fits([{ token: 't', name: 'a.jpg', size: null }])).resolves.toBe(true);
   });
 
+  it('makes the thumbnail of a copy before it deletes the copy', async () => {
+    const order: string[] = [];
+    const native = fake({ discardPickedCopy: async (path) => { order.push(`delete ${path}`); } });
+    const host = desktopMedia(native, async (path) => { order.push(`thumb ${path}`); return null; });
+    const made = await host.materialize('t1');
+    // A file that the host did not make gets no thumbnail and no delete.
+    await host.discardPickedCopy('/Users/d/Documents/report.pdf');
+    await host.discardPickedCopy(made);
+    expect(order).toEqual([`thumb ${made}`, `delete ${made}`]);
+    // A thumbnail that rejects does not stop the delete.
+    const order2: string[] = [];
+    const host2 = desktopMedia(
+      fake({ discardPickedCopy: async (path) => { order2.push(`delete ${path}`); } }),
+      async () => { throw new Error('boom'); },
+    );
+    const made2 = await host2.materialize('t2');
+    await host2.discardPickedCopy(made2);
+    expect(order2).toEqual([`delete ${made2}`]);
+  });
+
   it('deletes only a copy that the host made', async () => {
     const native = fake();
     const host = desktopMedia(native);

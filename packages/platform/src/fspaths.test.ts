@@ -13,6 +13,7 @@ vi.mock('@daak/rn-fspaths', () => ({
   },
 }));
 
+import { TurboModuleRegistry } from 'react-native';
 import NativeDaakFsPaths from '@daak/rn-fspaths';
 import {
   chooseDownloadFolder,
@@ -23,6 +24,17 @@ import {
   openFile,
   sweepPickedCopies,
 } from './fspaths';
+
+// The share module. A test reads the order of its thumbnail and the delete.
+const calls: string[] = [];
+const shareModule = {
+  makeThumbnail: vi.fn(async (p: string) => {
+    calls.push(`thumb ${p}`);
+    return 'file:///t.jpg';
+  }),
+};
+vi.spyOn(TurboModuleRegistry, 'get').mockImplementation(((name: string) =>
+  name === 'DaakShare' ? shareModule : null) as typeof TurboModuleRegistry.get);
 
 const native = vi.mocked(NativeDaakFsPaths);
 // The folder methods are plain mocks at run time. A test removes one, because
@@ -124,6 +136,23 @@ describe('folder picker facade', () => {
     expect(folderMocks.discardPickedCopy).toHaveBeenCalledWith('/c');
     folderMocks.discardPickedCopy.mockRejectedValueOnce(new Error('boom'));
     await expect(discardPickedCopy('/c')).resolves.toBeUndefined();
+  });
+
+  it('discardPickedCopy makes the thumbnail first, then deletes the copy', async () => {
+    calls.length = 0;
+    folderMocks.discardPickedCopy.mockImplementationOnce(async (p: string) => { calls.push(`delete ${p}`); });
+    await discardPickedCopy('/c/daak-send/u/a.jpg');
+    expect(calls).toEqual(['thumb /c/daak-send/u/a.jpg', 'delete /c/daak-send/u/a.jpg']);
+  });
+
+  it('discardPickedCopy still deletes when the thumbnail rejects or is null', async () => {
+    for (const bad of [() => Promise.reject(new Error('boom')), () => Promise.resolve(null)]) {
+      shareModule.makeThumbnail.mockImplementationOnce(bad as never);
+      folderMocks.discardPickedCopy.mockClear();
+      folderMocks.discardPickedCopy.mockResolvedValueOnce(undefined);
+      await discardPickedCopy('/c/daak-send/u/a.jpg');
+      expect(folderMocks.discardPickedCopy).toHaveBeenCalledWith('/c/daak-send/u/a.jpg');
+    }
   });
 
   it('sweepPickedCopies calls native and never rejects', async () => {

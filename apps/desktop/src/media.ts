@@ -5,6 +5,7 @@
 //
 // Deep imports only, for the reason src/picker.ts gives: the @daak/rn-share
 // barrel and the @daak/platform barrel resolve a TurboModule at module scope.
+import { thumbnailThenDiscard, makeThumbnail } from '@daak/platform/src/thumbnail';
 import { materializeError, parseMediaRefs, pickMediaError } from '@daak/platform/src/picked';
 import type { MediaHost } from '@daak/ui';
 
@@ -46,11 +47,15 @@ const lazyNative: MediaNative = {
  * toast. A full disk fails the copy with `NO_SPACE`, and the composer deletes
  * the copies that it made.
  *
- * `discardPickedCopy` forwards only a path that `materialize` gave. The
+ * `discardPickedCopy` makes the thumbnail of the copy, then deletes it. It
+ * forwards only a path that `materialize` gave. The
  * composer also calls it for a file that the Files or Folders panel picked in
  * place, and that file belongs to the user.
  */
-export function desktopMedia(native: MediaNative = lazyNative): DesktopMedia {
+export function desktopMedia(
+  native: MediaNative = lazyNative,
+  make: (path: string) => Promise<string | null> = makeThumbnail,
+): DesktopMedia {
   const made = new Set<string>();
   return {
     pick: async () => {
@@ -73,7 +78,8 @@ export function desktopMedia(native: MediaNative = lazyNative): DesktopMedia {
     fits: async () => true,
     discardPickedCopy: async (path) => {
       if (!made.delete(path)) return;
-      await native.discardPickedCopy(path);
+      // The thumbnail first: the copy path is the source path of the sent item.
+      await thumbnailThenDiscard(path, (p) => native.discardPickedCopy(p), make);
     },
   };
 }

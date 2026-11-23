@@ -318,12 +318,24 @@ class DaakShareModule(private val ctx: ReactApplicationContext) :
   private fun thumbnail(path: String): String? {
     try {
       // The receive store (its `staging` dir is below it) and the picked copies.
-      val roots = listOf(File(ctx.filesDir, "daak/downloads"), File(ctx.cacheDir, "daak-send"))
-      val file = ThumbPath.resolve(path, roots) ?: return null
+      val sendRoot = File(ctx.cacheDir, "daak-send")
+      val roots = listOf(File(ctx.filesDir, "daak/downloads"), sendRoot)
+      val dir = File(ctx.cacheDir, "thumbs").apply { mkdirs() }
+      // A copy under daak-send has a name from its path alone. The check is
+      // lexical, so it runs before any file is read.
+      val sendName = ThumbPath.sendCopyName(path, sendRoot)
+      val file = ThumbPath.resolve(path, roots)
+      if (file == null) {
+        // The copy is deleted after the send. Its thumbnail stays.
+        if (sendName == null) return null
+        val kept = File(dir, sendName)
+        if (!kept.isFile || kept.length() <= 0) return null
+        kept.setLastModified(System.currentTimeMillis())
+        return Uri.fromFile(kept).toString()
+      }
       val size = file.length()
       val kind = ThumbPath.sniff(readHeader(file)) ?: return null
-      val dir = File(ctx.cacheDir, "thumbs").apply { mkdirs() }
-      val name = ThumbPath.cacheName(file.path, size, file.lastModified())
+      val name = sendName ?: ThumbPath.cacheName(file.path, size, file.lastModified())
       val out = File(dir, name)
       if (out.isFile && out.length() > 0) {
         // The sweep deletes a thumbnail that nobody used for 7 days.
@@ -342,6 +354,7 @@ class DaakShareModule(private val ctx: ReactApplicationContext) :
         tmp.delete()
         bitmap.recycle()
       }
+      ThumbPath.trim(dir, ThumbPath.THUMB_DIR_CAP_BYTES, out)
       return Uri.fromFile(out).toString()
     } catch (_: Throwable) {
       // OutOfMemoryError too: a failed decode shows the tile and never stops the app.

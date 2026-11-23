@@ -49,6 +49,48 @@ object ThumbPath {
     return digest.joinToString("") { "%02x".format(it) }.take(32) + ".jpg"
   }
 
+  /** `<caches>/thumbs` holds at most this many bytes after each write. */
+  const val THUMB_DIR_CAP_BYTES = 10L * 1024 * 1024
+
+  /**
+   * The cache file name of a copy under `sendRoot` (`<caches>/daak-send`), or
+   * null. The name comes from the path alone: the uuid folder makes the path
+   * unique, so the name stays the same after the copy is deleted. The check is
+   * lexical, so it reads no file. The path must be absolute, with no NUL and no
+   * `.` or `..` part, and at least a uuid folder and a name below the root.
+   * The root matches by its given path or by its canonical path.
+   */
+  fun sendCopyName(path: String, sendRoot: File): String? {
+    if (path.contains('\u0000') || !path.startsWith("/")) return null
+    val parts = path.split('/').filter { it.isNotEmpty() }
+    if (parts.any { it == ".." || it == "." }) return null
+    val under = listOf(sendRoot.path, sendRoot.canonicalPath).any { root ->
+      val r = root.split('/').filter { it.isNotEmpty() }
+      parts.size >= r.size + 2 && parts.subList(0, r.size) == r
+    }
+    if (!under) return null
+    val digest = MessageDigest.getInstance("SHA-256")
+        .digest("send\u0000${parts.joinToString("/")}".toByteArray(Charsets.UTF_8))
+    return digest.joinToString("") { "%02x".format(it) }.take(32) + ".jpg"
+  }
+
+  /**
+   * Deletes the files of `dir` with the oldest modified time first, until the
+   * files total `cap` bytes or less. It never deletes `keep`. A `.tmp` file is
+   * a write that runs now, so it stays and does not count.
+   */
+  fun trim(dir: File, cap: Long, keep: File) {
+    val files = dir.listFiles { f -> f.isFile && !f.name.endsWith(".tmp") } ?: return
+    var total = files.sumOf { it.length() }
+    val keepPath = keep.absoluteFile
+    for (f in files.sortedBy { it.lastModified() }) {
+      if (total <= cap) return
+      if (f.absoluteFile == keepPath) continue
+      val size = f.length()
+      if (f.delete()) total -= size
+    }
+  }
+
   /** True when the decoder must refuse the image: no size, or above 64 MP. */
   fun tooLarge(width: Int, height: Int): Boolean =
       width <= 0 || height <= 0 || width.toLong() * height.toLong() > MAX_PIXELS

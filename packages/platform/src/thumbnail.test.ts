@@ -7,7 +7,7 @@ const native: { makeThumbnail?: (path: string) => Promise<string | null> } = {};
 let registered: Record<string, unknown> = {};
 vi.spyOn(TurboModuleRegistry, 'get').mockImplementation(((name: string) => registered[name] ?? null) as typeof TurboModuleRegistry.get);
 
-import { discardThumbnail, makeThumbnail, notificationThumb, thumbForNotification } from './thumbnail';
+import { discardThumbnail, makeThumbnail, notificationThumb, thumbForNotification, thumbnailThenDiscard } from './thumbnail';
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
@@ -208,5 +208,41 @@ describe('notificationThumb', () => {
   it('never throws when the engine rejects', async () => {
     const bad = { devices: async () => { throw new Error('x'); }, listThread: async () => { throw new Error('x'); } };
     await expect(notificationThumb(bad, { transferId: T, peerDeviceId: P }, vi.fn(), vi.fn())).resolves.toBeNull();
+  });
+});
+
+describe('thumbnailThenDiscard', () => {
+  it('makes the thumbnail first and deletes the copy after it', async () => {
+    const order: string[] = [];
+    let release: (v: string | null) => void = () => {};
+    const make = vi.fn((p: string) => {
+      order.push(`make ${p}`);
+      return new Promise<string | null>((r) => { release = r; });
+    });
+    const discard = vi.fn(async (p: string) => { order.push(`discard ${p}`); });
+    const done = thumbnailThenDiscard('/c/daak-send/u/a.jpg', discard, make);
+    await tick();
+    // The delete waits for the thumbnail.
+    expect(discard).not.toHaveBeenCalled();
+    release('file:///t.jpg');
+    await done;
+    expect(order).toEqual(['make /c/daak-send/u/a.jpg', 'discard /c/daak-send/u/a.jpg']);
+  });
+
+  it('deletes the copy when the thumbnail resolves null or rejects', async () => {
+    for (const make of [async () => null, async () => { throw new Error('boom'); }]) {
+      const discard = vi.fn(async () => undefined);
+      await thumbnailThenDiscard('/c/daak-send/u/a.jpg', discard, make);
+      expect(discard).toHaveBeenCalledWith('/c/daak-send/u/a.jpg');
+    }
+  });
+
+  it('makeThumbnail is the default thumbnail step', async () => {
+    registered = { DaakShare: native };
+    native.makeThumbnail = vi.fn(async () => 'file:///t.jpg');
+    const discard = vi.fn(async () => undefined);
+    await thumbnailThenDiscard('/c/daak-send/u/a.jpg', discard);
+    expect(native.makeThumbnail).toHaveBeenCalledWith('/c/daak-send/u/a.jpg');
+    expect(discard).toHaveBeenCalledTimes(1);
   });
 });

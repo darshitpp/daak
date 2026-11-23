@@ -133,4 +133,70 @@ class ThumbPathTest {
     assertNull(ThumbPath.resolve(File(downloads, "gone.jpg").path, listOf(downloads)))
     assertNotNull(ThumbPath.resolve(file(downloads, "here.jpg").path, listOf(downloads)))
   }
+
+  @Test
+  fun `a copy under the send root gets a name from the path alone`() {
+    val send = File(base, "cache/daak-send")
+    val p = File(send, "11111111-2222-3333-4444-555555555555/holiday.jpg").path
+    val name = ThumbPath.sendCopyName(p, send)
+    assertNotNull(name)
+    assertTrue(Regex("^[0-9a-f]{32}\\.jpg$").matches(name!!))
+    assertFalse(name.contains("holiday"))
+    assertEquals(name, ThumbPath.sendCopyName(p, send))
+    // Another uuid gives another name.
+    assertNotEquals(name, ThumbPath.sendCopyName(File(send, "11111111-2222-3333-4444-555555555556/holiday.jpg").path, send))
+    // The name does not equal the download rule for the same path.
+    assertNotEquals(name, ThumbPath.cacheName(p, 0, 0))
+  }
+
+  @Test
+  fun `the send name check is lexical and refuses every other path`() {
+    val send = File(base, "cache/daak-send")
+    assertNull(ThumbPath.sendCopyName(File(send, "u/../../other/a.jpg").path, send))
+    assertNull(ThumbPath.sendCopyName(File(send, "u/../a.jpg").path, send))
+    assertNull(ThumbPath.sendCopyName(File(base, "cache/daak-sendX/u/a.jpg").path, send))
+    assertNull(ThumbPath.sendCopyName(File(base, "other/u/a.jpg").path, send))
+    assertNull(ThumbPath.sendCopyName("cache/daak-send/u/a.jpg", send))
+    assertNull(ThumbPath.sendCopyName(send.path, send))
+    assertNull(ThumbPath.sendCopyName(File(send, "a.jpg").path, send))
+    assertNull(ThumbPath.sendCopyName(send.path + "/u/a\u0000.jpg", send))
+  }
+
+  private fun sized(dir: File, name: String, bytes: Int, mtime: Long) =
+      File(dir, name).apply { writeBytes(ByteArray(bytes)); setLastModified(mtime) }
+
+  @Test
+  fun `the trim deletes the oldest files first until the folder is at or under the cap`() {
+    val dir = File(base, "thumbs").apply { mkdirs() }
+    val a = sized(dir, "a.jpg", 400, 1_000_000)
+    val b = sized(dir, "b.jpg", 400, 2_000_000)
+    val c = sized(dir, "c.jpg", 400, 3_000_000)
+    val keep = sized(dir, "d.jpg", 400, 4_000_000)
+    ThumbPath.trim(dir, 1000, keep)
+    assertFalse(a.exists())
+    assertFalse(b.exists())
+    assertTrue(c.exists())
+    assertTrue(keep.exists())
+  }
+
+  @Test
+  fun `the trim keeps a folder that is at the cap and never deletes the kept file`() {
+    val dir = File(base, "thumbs").apply { mkdirs() }
+    val a = sized(dir, "a.jpg", 500, 1_000_000)
+    val keep = sized(dir, "b.jpg", 500, 0)
+    ThumbPath.trim(dir, 1000, keep)
+    assertTrue(a.exists())
+    assertTrue(keep.exists())
+    // The kept file is the oldest and alone is over the cap: it stays, the rest goes.
+    val big = sized(dir, "big.jpg", 2000, 0)
+    ThumbPath.trim(dir, 1000, big)
+    assertTrue(big.exists())
+    assertFalse(a.exists())
+    assertFalse(keep.exists())
+  }
+
+  @Test
+  fun `the cap is 10 MiB`() {
+    assertEquals(10L * 1024 * 1024, ThumbPath.THUMB_DIR_CAP_BYTES)
+  }
 }

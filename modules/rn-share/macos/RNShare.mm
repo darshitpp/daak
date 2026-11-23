@@ -80,11 +80,17 @@ static NSString *DaakRealPath(NSString *path) {
   return [NSString stringWithUTF8String:buf];
 }
 
+// `<caches>/daak-send`: the Photos picker copies (pickMedia) go here.
+static NSURL *DaakThumbSendRoot(void) {
+  NSURL *caches = [NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject;
+  return [caches URLByAppendingPathComponent:@"daak-send" isDirectory:YES];
+}
+
 // The canonical file of `path`, or nil. The result is a regular file below the
-// receive store (its `staging` dir is below it) after realpath. macOS makes no
-// picked copy: the engine reads a picked file in place, so a sent file outside
-// the store gives the tile. A path whose last part is a symlink gives nil. A
-// path with a `quarantine` part gives nil.
+// receive store (its `staging` dir is below it) or below `<caches>/daak-send`
+// after realpath. A file that the Files or Folders panel picked is read in
+// place and is outside both roots, so it gives the tile. A path whose last part
+// is a symlink gives nil. A path with a `quarantine` part gives nil.
 static NSString *DaakThumbResolve(NSString *path) {
   if (![path hasPrefix:@"/"]) return nil;
   struct stat st;
@@ -94,11 +100,81 @@ static NSString *DaakThumbResolve(NSString *path) {
   if ([target.pathComponents containsObject:@"quarantine"]) return nil;
   NSURL *docs = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
   NSString *root = DaakRealPath([docs URLByAppendingPathComponent:@"daak/downloads" isDirectory:YES].path);
-  if (root == nil) return nil;
-  NSString *prefix = [root hasSuffix:@"/"] ? root : [root stringByAppendingString:@"/"];
-  if (![target hasPrefix:prefix]) return nil;
+  NSString *sendRoot = DaakRealPath(DaakThumbSendRoot().path);
+  BOOL inside = NO;
+  for (NSString *r in @[ root ?: @"", sendRoot ?: @"" ]) {
+    if (r.length == 0) continue;
+    NSString *prefix = [r hasSuffix:@"/"] ? r : [r stringByAppendingString:@"/"];
+    if ([target hasPrefix:prefix]) inside = YES;
+  }
+  if (!inside) return nil;
   if (stat(target.fileSystemRepresentation, &st) != 0 || !S_ISREG(st.st_mode)) return nil;
   return target;
+}
+
+// The cache name of a copy under `<caches>/daak-send`, or nil. The name comes
+// from the path alone: the uuid folder makes the path unique, so the name stays
+// the same after the copy is deleted. The check is lexical, so it reads no
+// file. The path must be absolute, with no NUL and no `.` or `..` part, and at
+// least a uuid folder and a name below the root. The root matches by its given
+// path or by its realpath.
+static NSString *DaakThumbSendName(NSString *path) {
+  if (![path hasPrefix:@"/"] || [path containsString:[NSString stringWithFormat:@"%C", (unichar)0]]) return nil;
+  NSMutableArray<NSString *> *parts = [NSMutableArray array];
+  for (NSString *p in [path componentsSeparatedByString:@"/"]) {
+    if (p.length > 0) [parts addObject:p];
+  }
+  if ([parts containsObject:@".."] || [parts containsObject:@"."]) return nil;
+  NSURL *sendRoot = DaakThumbSendRoot();
+  NSMutableArray<NSString *> *roots = [NSMutableArray arrayWithObject:sendRoot.path];
+  NSString *real = DaakRealPath(sendRoot.path);
+  if (real != nil) [roots addObject:real];
+  BOOL under = NO;
+  for (NSString *root in roots) {
+    NSMutableArray<NSString *> *r = [NSMutableArray array];
+    for (NSString *p in [root componentsSeparatedByString:@"/"]) {
+      if (p.length > 0) [r addObject:p];
+    }
+    if (parts.count >= r.count + 2 && [[parts subarrayWithRange:NSMakeRange(0, r.count)] isEqualToArray:r]) under = YES;
+  }
+  if (!under) return nil;
+  NSString *key = [NSString stringWithFormat:@"send%C%@", (unichar)0, [parts componentsJoinedByString:@"/"]];
+  NSData *data = [key dataUsingEncoding:NSUTF8StringEncoding];
+  unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+  CC_SHA256(data.bytes, (CC_LONG)data.length, digest);
+  NSMutableString *hex = [NSMutableString stringWithCapacity:36];
+  for (int i = 0; i < 16; i++) [hex appendFormat:@"%02x", digest[i]];
+  [hex appendString:@".jpg"];
+  return hex;
+}
+
+// `<caches>/thumbs` holds at most this many bytes after each write.
+static const long long kThumbDirCapBytes = 10LL * 1024 * 1024;
+
+// Deletes the files of `dir` with the oldest modified time first, until the
+// files total `cap` bytes or less. It never deletes `keep`. A `.tmp` file is a
+// write that runs now, so it stays and does not count.
+static void DaakThumbTrim(NSURL *dir, long long cap, NSURL *keep) {
+  NSFileManager *fm = NSFileManager.defaultManager;
+  NSArray<NSString *> *names = [fm contentsOfDirectoryAtPath:dir.path error:nil];
+  NSMutableArray<NSDictionary *> *files = [NSMutableArray array];
+  long long total = 0;
+  for (NSString *name in names) {
+    if ([name hasSuffix:@".tmp"]) continue;
+    NSString *full = [dir.path stringByAppendingPathComponent:name];
+    NSDictionary *attrs = [fm attributesOfItemAtPath:full error:nil];
+    if (attrs == nil || ![attrs.fileType isEqualToString:NSFileTypeRegular]) continue;
+    total += (long long)attrs.fileSize;
+    [files addObject:@{@"path" : full, @"size" : @(attrs.fileSize), @"mtime" : attrs.fileModificationDate ?: [NSDate distantPast]}];
+  }
+  [files sortUsingComparator:^NSComparisonResult(NSDictionary *x, NSDictionary *y) {
+    return [x[@"mtime"] compare:y[@"mtime"]];
+  }];
+  for (NSDictionary *f in files) {
+    if (total <= cap) return;
+    if ([f[@"path"] isEqualToString:keep.path]) continue;
+    if ([fm removeItemAtPath:f[@"path"] error:nil]) total -= [f[@"size"] longLongValue];
+  }
 }
 
 // The first 32 hex digits of SHA-256 over the canonical path, the size, and the
@@ -179,6 +255,7 @@ static NSString *DaakThumbWrite(CGImageRef image, NSURL *out) {
   // A second call for the same file can win the move. Its file is the same.
   if (ok && ![fm moveItemAtURL:tmp toURL:out error:nil] && ![fm fileExistsAtPath:out.path]) ok = NO;
   [fm removeItemAtURL:tmp error:nil];
+  if (ok) DaakThumbTrim(out.URLByDeletingLastPathComponent, kThumbDirCapBytes, out);
   return ok ? out.absoluteString : nil;
 }
 
@@ -201,8 +278,22 @@ static void DaakThumbDiscard(NSString *raw) {
 // Calls `done` exactly once, when the decode really ends.
 static void DaakThumbRender(NSString *path, DaakThumbJob *job, void (^done)(NSString *_Nullable)) {
   NSFileManager *fm = NSFileManager.defaultManager;
+  NSURL *caches = [fm URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject;
+  NSURL *dir = [caches URLByAppendingPathComponent:@"thumbs" isDirectory:YES];
+  [fm createDirectoryAtURL:dir withIntermediateDirectories:YES attributes:nil error:nil];
+  // A copy under daak-send has a name from its path alone. The check is
+  // lexical, so it runs before any file is read.
+  NSString *sendName = DaakThumbSendName(path);
   NSString *file = DaakThumbResolve(path);
-  if (file == nil) return done(nil);
+  if (file == nil) {
+    // The copy is deleted after the send. Its thumbnail stays.
+    if (sendName == nil) return done(nil);
+    NSURL *kept = [dir URLByAppendingPathComponent:sendName];
+    NSDictionary *keptAttrs = [fm attributesOfItemAtPath:kept.path error:nil];
+    if (keptAttrs == nil || keptAttrs.fileSize <= 0) return done(nil);
+    [fm setAttributes:@{NSFileModificationDate : [NSDate date]} ofItemAtPath:kept.path error:nil];
+    return done(kept.absoluteString);
+  }
   NSDictionary *attrs = [fm attributesOfItemAtPath:file error:nil];
   NSDate *mtime = attrs.fileModificationDate;
   if (attrs == nil || mtime == nil) return done(nil);
@@ -213,11 +304,8 @@ static void DaakThumbRender(NSString *path, DaakThumbJob *job, void (^done)(NSSt
   DaakThumbKind kind = header != nil ? DaakThumbSniff(header) : DaakThumbNone;
   if (kind == DaakThumbNone) return done(nil);
 
-  NSURL *caches = [fm URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject;
-  NSURL *dir = [caches URLByAppendingPathComponent:@"thumbs" isDirectory:YES];
-  [fm createDirectoryAtURL:dir withIntermediateDirectories:YES attributes:nil error:nil];
   long long millis = llround(mtime.timeIntervalSince1970 * 1000.0);
-  NSURL *out = [dir URLByAppendingPathComponent:DaakThumbCacheName(file, size, millis)];
+  NSURL *out = [dir URLByAppendingPathComponent:sendName ?: DaakThumbCacheName(file, size, millis)];
   NSDictionary *made = [fm attributesOfItemAtPath:out.path error:nil];
   if (made != nil && made.fileSize > 0) {
     // The sweep deletes a thumbnail that nobody used for 7 days.

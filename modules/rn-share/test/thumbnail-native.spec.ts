@@ -41,21 +41,22 @@ describe('native makeThumbnail', () => {
     expect(kotlin).toMatch(/canonicalFile/);
     expect(kotlin).toMatch(/"quarantine"/);
     expect(kotlin).toMatch(/target\.startsWith\(r\) && target != r/);
-    expect(kotlinModule).toMatch(/val file = ThumbPath\.resolve\(path, roots\) \?: return null/);
+    expect(kotlinModule).toMatch(/val file = ThumbPath\.resolve\(path, roots\)\n/);
+    expect(kotlinModule).toMatch(/if \(file == null\) \{[\s\S]*?if \(sendName == null\) return null/);
 
     const ios = body(swift, 'static func resolve(');
     expect(ios).toMatch(/\.typeSymbolicLink/);
     expect(ios).toMatch(/resolvingSymlinksInPath\(\)/);
     expect(ios).toMatch(/"quarantine"/);
     expect(ios).toMatch(/target\.hasPrefix\(r\.hasSuffix\("\/"\) \? r : r \+ "\/"\)/);
-    expect(swift).toMatch(/guard let file = resolve\(path\),/);
+    expect(swift).toMatch(/guard let file = resolve\(path\) else \{/);
 
     const macos = body(mac, 'static NSString *DaakThumbResolve(');
     expect(macos).toMatch(/S_ISLNK/);
     expect(macos).toMatch(/DaakRealPath\(path\)/);
     expect(macos).toMatch(/@"quarantine"/);
     expect(macos).toMatch(/\[target hasPrefix:prefix\]/);
-    expect(mac).toMatch(/NSString \*file = DaakThumbResolve\(path\);\n\s+if \(file == nil\) return done\(nil\);/);
+    expect(mac).toMatch(/NSString \*file = DaakThumbResolve\(path\);\n\s+if \(file == nil\) \{[\s\S]*?if \(sendName == nil\) return done\(nil\);/);
   });
 
   it('a cache name never holds the file name', () => {
@@ -141,13 +142,19 @@ describe('the makeThumbnail roots are unchanged', () => {
     ]);
   });
 
-  it('macOS reads only daak/downloads', () => {
-    const macos = body(mac, 'static NSString *DaakThumbResolve(');
-    expect(macos.match(/URLByAppendingPathComponent:@"[^"]+"/g)).toEqual(['URLByAppendingPathComponent:@"daak/downloads"']);
+  it('macOS reads only daak/downloads and daak-send', () => {
+    const macos = body(mac, 'static NSString *DaakThumbResolve(') + body(mac, 'static NSURL *DaakThumbSendRoot(');
+    expect(macos.match(/URLByAppendingPathComponent:@"[^"]+"/g)).toEqual([
+      'URLByAppendingPathComponent:@"daak/downloads"',
+      'URLByAppendingPathComponent:@"daak-send"',
+    ]);
+    // The roots are checked after realpath, as before.
+    expect(body(mac, 'static NSString *DaakThumbResolve(')).toMatch(/DaakRealPath\(DaakThumbSendRoot\(\)\.path\)/);
   });
 
   it('Android reads only daak/downloads and daak-send', () => {
-    expect(kotlinModule).toContain('val roots = listOf(File(ctx.filesDir, "daak/downloads"), File(ctx.cacheDir, "daak-send"))');
+    expect(kotlinModule).toContain('val roots = listOf(File(ctx.filesDir, "daak/downloads"), sendRoot)');
+    expect(kotlinModule).toContain('val sendRoot = File(ctx.cacheDir, "daak-send")');
     expect(kotlinModule.match(/val roots = /g)).toHaveLength(1);
   });
 });
@@ -182,5 +189,77 @@ describe('native discardThumbnail', () => {
     expect(macos).toContain('^[0-9a-f]{32}\\\\.jpg$');
     expect(macos).toContain('DaakRealPath(');
     expect(macos).toContain('removeItemAtURL:[dir URLByAppendingPathComponent:name]');
+  });
+});
+
+// Task 2 (picker thumbnails). The sender makes the thumbnail before the copy is
+// deleted. The native side names it from the path alone and finds it again when
+// the file is gone. The folder stays at 10 MiB or less.
+describe('thumbnail of a staged copy and the folder cap', () => {
+  it('a copy under daak-send gets a name from the path alone, after a lexical check', () => {
+    const kotlin = body(kotlinRules, 'fun sendCopyName(');
+    expect(kotlin).toMatch(/path\.contains\('\\u0000'\) \|\| !path\.startsWith\("\/"\)/);
+    expect(kotlin).toMatch(/it == "\.\." \|\| it == "\."/);
+    expect(kotlin).toMatch(/parts\.size >= r\.size \+ 2/);
+    expect(kotlin).toMatch(/SHA-256/);
+    expect(kotlin).not.toMatch(/canonicalFile|length\(\)|lastModified|isFile|exists\(/);
+
+    const ios = body(swift, 'static func sendCopyName(');
+    expect(ios).toMatch(/path\.hasPrefix\("\/"\), !path\.contains\("\\u\{0\}"\)/);
+    expect(ios).toMatch(/given\.contains\("\.\."\) \|\| given\.contains\("\."\)/);
+    expect(ios).toMatch(/given\.count >= \$0\.count \+ 2/);
+    expect(ios).toMatch(/SHA256\.hash/);
+    expect(ios).not.toMatch(/attributesOfItem|fileExists/);
+
+    const macos = body(mac, 'static NSString *DaakThumbSendName(');
+    expect(macos).toMatch(/\[path hasPrefix:@"\/"\]/);
+    expect(macos).toMatch(/containsObject:@"\.\."\] \|\| \[parts containsObject:@"\."\]/);
+    expect(macos).toMatch(/parts\.count >= r\.count \+ 2/);
+    expect(macos).toMatch(/CC_SHA256/);
+    expect(macos).not.toMatch(/attributesOfItem|fileExistsAtPath|lstat|stat\(/);
+  });
+
+  it('the send name rule uses the path only, and a download keeps the size and mtime rule', () => {
+    expect(kotlinModule).toMatch(/val sendName = ThumbPath\.sendCopyName\(path, sendRoot\)/);
+    expect(kotlinModule).toMatch(/val name = sendName \?: ThumbPath\.cacheName\(file\.path, size, file\.lastModified\(\)\)/);
+    expect(swift).toMatch(/let sendName = sendCopyName\(path, sendRoot: sendRoot\(\)\)/);
+    expect(swift).toMatch(/sendName \?\? cacheName\(file\.path, size: size, mtime: millis\)/);
+    expect(mac).toMatch(/NSString \*sendName = DaakThumbSendName\(path\);/);
+    expect(mac).toMatch(/sendName \?: DaakThumbCacheName\(file, size, millis\)/);
+  });
+
+  it('a missing file returns the thumbnail that exists, and the lookup follows the lexical check', () => {
+    // The lookup uses sendName, which the lexical check made. No other path reaches it.
+    expect(kotlinModule).toMatch(/val kept = File\(dir, sendName\)/);
+    expect(kotlinModule).toMatch(/kept\.setLastModified\(System\.currentTimeMillis\(\)\)/);
+    expect(swift).toMatch(/let kept = dir\.appendingPathComponent\(sendName\)/);
+    expect(swift).toMatch(/\.modificationDate: Date\(\)\], ofItemAtPath: kept\.path/);
+    expect(mac).toMatch(/NSURL \*kept = \[dir URLByAppendingPathComponent:sendName\];/);
+    expect(mac).toMatch(/NSFileModificationDate : \[NSDate date\]\} ofItemAtPath:kept\.path/);
+    // The lexical check runs before the resolve and before any read.
+    expect(kotlinModule.indexOf('ThumbPath.sendCopyName(path')).toBeLessThan(kotlinModule.indexOf('ThumbPath.resolve(path, roots)'));
+    expect(swift.indexOf('sendCopyName(path, sendRoot')).toBeLessThan(swift.indexOf('guard let file = resolve(path) else'));
+    expect(mac.indexOf('DaakThumbSendName(path);')).toBeLessThan(mac.indexOf('NSString *file = DaakThumbResolve(path);'));
+  });
+
+  it('every platform caps <caches>/thumbs at 10 MiB, trims the oldest first, and keeps the new file', () => {
+    expect(kotlinRules).toMatch(/THUMB_DIR_CAP_BYTES = 10L \* 1024 \* 1024/);
+    expect(swift).toMatch(/thumbDirCapBytes: Int64 = 10 \* 1024 \* 1024/);
+    expect(mac).toMatch(/kThumbDirCapBytes = 10LL \* 1024 \* 1024/);
+
+    expect(body(kotlinRules, 'fun trim(')).toMatch(/sortedBy \{ it\.lastModified\(\) \}[\s\S]*absoluteFile == keepPath\) continue/);
+    expect(body(swift, 'static func trim(')).toMatch(/sorted\(by: \{ \$0\.mtime < \$1\.mtime \}\)[\s\S]*file\.url\.path == keep\.path \{ continue \}/);
+    expect(body(mac, 'static void DaakThumbTrim(')).toMatch(/compare:y\[@"mtime"\][\s\S]*isEqualToString:keep\.path\]\) continue/);
+
+    // The trim runs after each new write, with the file just written as `keep`.
+    expect(kotlinModule).toMatch(/ThumbPath\.trim\(dir, ThumbPath\.THUMB_DIR_CAP_BYTES, out\)/);
+    expect(swift).toMatch(/trim\(out\.deletingLastPathComponent\(\), cap: thumbDirCapBytes, keep: out\)/);
+    expect(mac).toMatch(/DaakThumbTrim\(out\.URLByDeletingLastPathComponent, kThumbDirCapBytes, out\)/);
+  });
+
+  it('the 7-day sweep stays', () => {
+    expect(read('..', 'rn-fspaths', 'ios', 'DaakFsPaths.swift')).toMatch(/thumbnailMaxAge: TimeInterval = 7 \* 24 \* 60 \* 60/);
+    expect(read('..', 'rn-fspaths', 'macos', 'DaakFsPaths.swift')).toMatch(/7 days/);
+    expect(read('..', 'rn-fspaths', 'android', 'src', 'main', 'java', 'dev', 'darshit', 'daak', 'fspaths', 'DaakFsPathsModule.kt')).toMatch(/7 days/);
   });
 });
