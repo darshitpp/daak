@@ -59,6 +59,8 @@ const REFETCH_ON: ReadonlySet<DaakEvent['type']> = new Set<DaakEvent['type']>([
 const base = (p: string): string => p.split(/[\\/]/).pop() ?? p;
 /** The review sheet value for the loose list. A staged path is never empty. */
 const LOOSE = '';
+// The review sheet shows the staged album. The NUL byte keeps it apart from a path.
+const ALBUM = '\u0000album';
 /** Splits a file name into the stem and the extension. A leading dot is not an extension. */
 export const splitExt = (name: string): [string, string] => {
   const i = name.lastIndexOf('.');
@@ -180,6 +182,20 @@ export function mediaError(e: unknown): string | null {
     return 'Some photos are not downloaded yet. Open the Photos app, download them, and try again.';
   }
   return 'Daak could not prepare a file for sending.';
+}
+
+// The sent items of some photos, for the review list. A photo has no path, so the token is the preview key.
+function refItems(refs: MediaRef[], offset = 0): ThreadItem[] {
+  return pathsToThreadItems(refs.map((r) => ({ path: r.name, size: 0 }))).map((it, i) => ({
+    ...it,
+    itemIndex: offset + i,
+    size: refs[i].size,
+    destPath: null,
+    // The host decodes a token that it gave out. No path exists yet.
+    sourcePath: refs[i].token,
+    // The token keeps two photos of one name apart.
+    group: { name: '', rel: `${refs[i].name}:${refs[i].token}`.replace(/\//g, '_'), files: 0, bytes: 0 },
+  }));
 }
 
 /** The composer, inside a keyboard avoiding view only when the host asks. */
@@ -706,16 +722,7 @@ export function ThreadScreen({
         // The full path keeps two files of one name in two folders apart.
         group: { name: '', rel: flat(paths[i]), files: 0, bytes: 0 },
       })),
-      ...pathsToThreadItems(mediaRefs.map((r) => ({ path: r.name, size: 0 }))).map((it, i) => ({
-        ...it,
-        itemIndex: paths.length + i,
-        size: mediaRefs[i].size,
-        destPath: null,
-        // The token is the preview key: the host decodes a token that it gave out. No path exists yet.
-        sourcePath: mediaRefs[i].token,
-        // The token keeps two photos of one name apart.
-        group: { name: '', rel: flat(`${mediaRefs[i].name}:${mediaRefs[i].token}`), files: 0, bytes: 0 },
-      })),
+      ...refItems(mediaRefs, paths.length),
     ];
     const owners: ({ path: string } | { ref: MediaRef })[] = [...paths.map((path) => ({ path })), ...mediaRefs.map((ref) => ({ ref }))];
     return { items, owners };
@@ -725,8 +732,11 @@ export function ThreadScreen({
   // The review sheet (design add-sheet.html "4 · Folder review"). It shows the
   // loose list, or one folder. It ends when that part is empty or removed, so
   // staging again shows the chip and does not open the sheet.
-  const reviewDir = review !== null && review !== LOOSE && files.includes(review) ? folders[review] : undefined;
-  const reviewShown = review === LOOSE ? loose.items.length > 0 : reviewDir !== undefined;
+  const reviewDir = review !== null && review !== LOOSE && review !== ALBUM && files.includes(review) ? folders[review] : undefined;
+  const albumItems = useMemo(() => (stagedAlbum ? refItems(stagedAlbum.refs) : []), [stagedAlbum]);
+  const reviewShown = review === LOOSE ? loose.items.length > 0
+    : review === ALBUM ? stagedAlbum !== null
+    : reviewDir !== undefined;
   useEffect(() => {
     if (review !== null && !reviewShown) setReview(null);
   }, [review, reviewShown]);
@@ -734,18 +744,23 @@ export function ThreadScreen({
     () => (reviewDir?.list !== undefined && review !== null ? pathsToThreadItems(reviewDir.list, review) : null),
     [reviewDir, review],
   );
-  const heights = reviewHeights(windowHeight, dirItems !== null, review === LOOSE);
+  const heights = reviewHeights(windowHeight, dirItems !== null, review === LOOSE || review === ALBUM);
   // The head: the count and the total of the loose list, or the folder name and "N files · size".
   // A photo or a file with no size makes the total unknown. The head then shows no total.
   const looseKnown = loose.items.every((i) => typeof i.size === 'number');
   // The review Send sends everything that is staged. When the sheet shows only a
   // part of it (another folder, the loose files, or a note), the label says so.
   const reviewAll = text.trim() === '' && (review === LOOSE
-    ? files.every((p) => !folders[p])
-    : files.length === 1 && mediaRefs.length === 0);
-  const reviewTitle = review === LOOSE ? plural(loose.items.length, 'file', 'files') : review !== null ? base(review) : '';
+    ? files.every((p) => !folders[p]) && stagedAlbum === null
+    : review === ALBUM
+      ? files.length === 0 && mediaRefs.length === 0
+      : files.length === 1 && mediaRefs.length === 0 && stagedAlbum === null);
+  const reviewTitle = review === LOOSE ? plural(loose.items.length, 'file', 'files')
+    : review === ALBUM ? (stagedAlbum?.album.name ?? '')
+    : review !== null ? base(review) : '';
   const reviewSub = review === LOOSE
     ? (looseKnown ? humanBytes(loose.items.reduce((a, i) => a + (i.size as number), 0)) : '')
+    : review === ALBUM ? plural(albumItems.length, 'item', 'items')
     : reviewDir !== undefined ? [plural(reviewDir.files, 'file', 'files'), humanBytes(reviewDir.bytes)].filter(Boolean).join(' · ') : '';
 
   // Marks each path that is a folder. A path that is not a folder gets no entry.
@@ -1218,12 +1233,19 @@ export function ThreadScreen({
     </View>
   );
 
-  // An album chip has one target: the x removes the album.
+  // An album chip has two targets: the name opens the review sheet, the x removes the album.
   const albumChip = (a: { album: Album; refs: MediaRef[] }) => (
     <View style={ui.chip} testID="chip-album">
-      <Text style={ui.chipLabel} numberOfLines={1}>
-        {`${a.album.name} · ${plural(a.refs.length, 'item', 'items')}`}
-      </Text>
+      <Pressable
+        onPress={() => { Keyboard.dismiss(); setReview(ALBUM); }}
+        accessibilityRole="button"
+        accessibilityLabel={`Review album ${a.album.name}`}
+        testID="open-album"
+      >
+        <Text style={ui.chipLabel} numberOfLines={1}>
+          {`${a.album.name} · ${plural(a.refs.length, 'item', 'items')}`}
+        </Text>
+      </Pressable>
       <Pressable
         onPress={removeAlbum}
         disabled={sending}
@@ -1749,7 +1771,7 @@ export function ThreadScreen({
       <Sheet open={reviewShown} variant="plain" onClose={() => setReview(null)}>
         <View style={rv.head} testID="review-head">
           <View style={ui.iconTile} testID="review-tile">
-            {review === LOOSE ? <FileIcon testID="review-icon-file" /> : <FolderIcon testID="review-icon-folder" />}
+            {review === LOOSE || review === ALBUM ? <FileIcon testID="review-icon-file" /> : <FolderIcon testID="review-icon-folder" />}
           </View>
           <View style={ui.fill}>
             <Text style={rv.title} accessibilityRole="header" numberOfLines={1} ellipsizeMode="middle">{reviewTitle}</Text>
@@ -1761,6 +1783,10 @@ export function ThreadScreen({
           // the preview, the name, the size, and a Remove button for each row.
           <View style={rv.tree}>
             <FileTree items={loose.items} maxHeight={heights.loose} thumb={thumb} trail={removeLoose} />
+          </View>
+        ) : review === ALBUM ? (
+          <View style={rv.tree}>
+            <FileTree items={albumItems} maxHeight={heights.loose} thumb={thumb} />
           </View>
         ) : reviewDir !== undefined && dirItems !== null ? (
           <View style={rv.tree}>
@@ -1782,6 +1808,17 @@ export function ThreadScreen({
               disabled={sending && mediaRefs.length > 0}
               testID="files-review-remove"
               onPress={removeAllLoose}
+            />
+          ) : review === ALBUM ? (
+            <Btn
+              label="Remove"
+              accessibilityLabel={`Remove ${reviewTitle}`}
+              variant="quiet"
+              style={rv.quiet}
+              labelStyle={rv.label}
+              disabled={sending}
+              testID="files-review-remove"
+              onPress={removeAlbum}
             />
           ) : (
             <Btn

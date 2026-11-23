@@ -2670,6 +2670,66 @@ describe('ThreadScreen staged album', () => {
     expect(screen.getByTestId('chip-album')).toBeTruthy();
     expect(h.media.release).not.toHaveBeenCalled();
   });
+
+  it('a tap on the album chip opens the review sheet that lists the album items', async () => {
+    const h = host();
+    const makeThumbnail = jest.fn(async () => null);
+    mount(fakeEngine([peer]), { ...h, makeThumbnail });
+    await screen.findByText('Nothing here yet');
+    await openPicker();
+    await pickAlbum();
+    await screen.findByTestId('chip-album');
+    expect(screen.queryByTestId('file-tree')).toBeNull();
+    fireEvent.press(screen.getByTestId('open-album'));
+    const list = await screen.findByTestId('file-tree');
+    const rows = list.props.data as { key: string; name?: string }[];
+    expect(rows).toHaveLength(2);
+    expect(screen.getByText('a.jpg')).toBeTruthy();
+    expect(screen.getByText('b.jpg')).toBeTruthy();
+    expect(screen.getByText('Holiday')).toBeTruthy();
+    await act(async () => {
+      list.props.onViewableItemsChanged({
+        viewableItems: rows.map((r, index) => ({ item: r, key: r.key, index, isViewable: true })), changed: [],
+      });
+    });
+    expect(makeThumbnail).toHaveBeenCalledWith('t-a.jpg');
+    // A tap on the name does not remove the album.
+    expect(screen.getByTestId('chip-album')).toBeTruthy();
+  });
+
+  it('Remove in the album review removes the album and closes the sheet', async () => {
+    const h = host();
+    await stageAlbumOnly(h);
+    fireEvent.press(screen.getByTestId('open-album'));
+    await screen.findByTestId('file-tree');
+    fireEvent.press(screen.getByTestId('files-review-remove'));
+    await waitFor(() => expect(screen.queryByTestId('chip-album')).toBeNull());
+    expect(h.media.release).toHaveBeenCalledWith(albumTokens);
+    await waitFor(() => expect(screen.queryByTestId('file-tree')).toBeNull());
+  });
+
+  it('Send in the album review sends and closes the sheet', async () => {
+    const h = host();
+    await stageAlbumOnly(h);
+    fireEvent.press(screen.getByTestId('open-album'));
+    await screen.findByTestId('file-tree');
+    fireEvent.press(screen.getByTestId('files-review-send'));
+    await waitFor(() => expect(h.media.startLarge).toHaveBeenCalledWith(peer.deviceId, refs('a.jpg', 'b.jpg'), { album: true }));
+    await waitFor(() => expect(screen.queryByTestId('file-tree')).toBeNull());
+  });
+
+  it('Remove in the album review is disabled while sending', async () => {
+    const h = host();
+    let finish: () => void = () => {};
+    h.media.startLarge.mockImplementation(() => new Promise<void>((r) => { finish = r; }));
+    await stageAlbumOnly(h);
+    fireEvent.press(screen.getByTestId('send'));
+    await waitFor(() => expect(h.media.startLarge).toHaveBeenCalledTimes(1));
+    fireEvent.press(screen.getByTestId('open-album'));
+    await screen.findByTestId('file-tree');
+    expect(screen.getByTestId('files-review-remove')).toBeDisabled();
+    await act(async () => { finish(); });
+  });
 });
 
 describe('ThreadScreen large selection', () => {
