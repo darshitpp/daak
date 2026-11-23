@@ -664,8 +664,14 @@ export function ThreadScreen({
     metrics.current.content = h;
   };
 
+  // A picked album stays staged as one chip. `owned` is the tokens that this
+  // album holds: a token that a photo chip holds is not in it.
+  const [stagedAlbum, setStagedAlbum] = useState<{ album: Album; refs: MediaRef[]; owned: string[] } | null>(null);
+  const stagedAlbumRef = useRef(stagedAlbum);
+  stagedAlbumRef.current = stagedAlbum;
+
   const name = device ? deviceLabel(device) : 'this device';
-  const canSend = device != null && (files.length > 0 || mediaRefs.length > 0 || text.trim() !== '') && !sending && !preparing;
+  const canSend = device != null && (files.length > 0 || mediaRefs.length > 0 || stagedAlbum !== null || text.trim() !== '') && !sending && !preparing;
 
   const fileSizes = actions?.fileSizes;
   // Sizes load while the review sheet is open, once for each path that has no size yet.
@@ -838,11 +844,6 @@ export function ThreadScreen({
     setPickError(null);
     setAlbumsOpen(true);
   };
-  // A picked album stays staged as one chip. `owned` is the tokens that this
-  // album holds: a token that a photo chip holds is not in it.
-  const [stagedAlbum, setStagedAlbum] = useState<{ album: Album; refs: MediaRef[]; owned: string[] } | null>(null);
-  const stagedAlbumRef = useRef(stagedAlbum);
-  stagedAlbumRef.current = stagedAlbum;
   const removeAlbum = () => {
     const cur = stagedAlbumRef.current;
     if (!cur) return;
@@ -967,6 +968,15 @@ export function ThreadScreen({
     // Take the staged photos now. A pick or a removal later does not change this send.
     const sentRefs = mediaRefs;
     const sentTokens = new Set(sentRefs.map((r) => r.token));
+    // The staged album sends last. A photo that a photo chip and the album both
+    // hold keeps its access until the album is sent.
+    const sentAlbum = stagedAlbum;
+    const shared = sentAlbum === null ? [] : [...new Set(sentAlbum.refs.map((r) => r.token))].filter((t) => sentTokens.has(t));
+    const albumTokens = sentAlbum === null ? [] : [...sentAlbum.owned, ...shared];
+    // True when startLarge took the album. Then the driver owns it.
+    let albumHandedOff = false;
+    // True when a photo send removed the photo chips.
+    let photosSent = false;
     // The copies of the picked photos. One send reads them with the plain files.
     const made: string[] = [];
     const dropMade = () => made.forEach(discard);
@@ -976,6 +986,8 @@ export function ThreadScreen({
     // True when startLarge took the refs. Then the driver owns them.
     let handedOff = false;
     try {
+      // The unmount cleanup must not release the album while Send runs.
+      albumTokens.forEach((t) => largeTokens.current.add(t));
       if (sentRefs.length > 0 && media) {
         let ok = false;
         let fitError: unknown = null;
@@ -1007,6 +1019,10 @@ export function ThreadScreen({
         }
         if (!large) sendFiles = [...files, ...made];
       }
+      if (large && sentAlbum !== null) {
+        if (alive.current) setPickError('Send the album and the large photo selection one after the other.');
+        return;
+      }
       // The engine reports queued: true for every send. The words come from the
       // presence of the peer at the time of the send.
       const waiting = presenceOf(device).rank >= 2;
@@ -1031,7 +1047,8 @@ export function ThreadScreen({
           if (!large) {
             setMediaRefs((cur) => cur.filter((r) => !sentTokens.has(r.token)));
             // The engine has its own copies now. The sources are not needed.
-            release([...sentTokens]);
+            photosSent = true;
+            release([...sentTokens].filter((t) => !shared.includes(t)));
           }
           setSizes({});
           setFolders({});
@@ -1053,6 +1070,26 @@ export function ThreadScreen({
           // large send holds.
           release([...sentTokens]);
         }
+        if (sentAlbum !== null && media?.startLarge) {
+          try {
+            await media.startLarge(peerDeviceId, sentAlbum.refs, { album: true });
+          } catch (e) {
+            if (alive.current) {
+              setPickError(largeSendError(e));
+              // The photo chips are gone. The album holds the shared photos now.
+              if (photosSent && shared.length > 0 && stagedAlbumRef.current === sentAlbum) {
+                const next = { ...sentAlbum, owned: albumTokens };
+                stagedAlbumRef.current = next;
+                setStagedAlbum(next);
+              }
+            }
+            return;
+          }
+          albumHandedOff = true;
+          if (stagedAlbumRef.current === sentAlbum) stagedAlbumRef.current = null;
+          setStagedAlbum((c) => (c === sentAlbum ? null : c));
+          release(albumTokens);
+        }
         say(waiting ? `Will send when ${name} is back` : `Sent to ${name}`);
         stick.current = true;
       } catch (e) {
@@ -1069,6 +1106,9 @@ export function ThreadScreen({
       } finally {
       sendingRef.current = false;
       if (alive.current) setSending(false);
+      albumTokens.forEach((t) => largeTokens.current.delete(t));
+      // A closed screen keeps no album, so its access goes now.
+      if (sentAlbum !== null && !albumHandedOff && !alive.current) release(albumTokens);
       if (large) {
         sentTokens.forEach((t) => largeTokens.current.delete(t));
         // The refs stay in the composer when startLarge did not take them. A

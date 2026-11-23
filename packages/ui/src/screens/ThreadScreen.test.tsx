@@ -2551,6 +2551,125 @@ describe('ThreadScreen staged album', () => {
     expect(await screen.findByTestId('chip-album')).toBeTruthy();
     expect(screen.getByTestId('chip-media-t-a.jpg')).toBeTruthy();
   });
+
+  const stageAlbumOnly = async (h: ReturnType<typeof host>, engine = fakeEngine([peer]), withPhoto = false) => {
+    const m = mount(engine, h);
+    await screen.findByText('Nothing here yet');
+    if (withPhoto) await stagePhoto();
+    await openPicker();
+    await pickAlbum();
+    await screen.findByTestId('chip-album');
+    return { ...m, engine };
+  };
+  const stagePhoto = async () => {
+    fireEvent.press(screen.getByTestId('pick-files'));
+    fireEvent.press(screen.getByTestId('pick-menu-photos'));
+    fireEvent.press(await screen.findByTestId('album-fallback'));
+    await screen.findByTestId('chip-media-t-a.jpg');
+  };
+  const albumTokens = ['t-a.jpg', 't-b.jpg'];
+
+  it('a staged album alone enables Send', async () => {
+    await stageAlbumOnly(host());
+    expect(screen.getByTestId('send')).not.toBeDisabled();
+  });
+
+  it('Send sends the note, then starts the album with album true, then the chip goes', async () => {
+    const h = host();
+    const { engine } = await stageAlbumOnly(h);
+    const send = jest.spyOn(engine, 'send');
+    fireEvent.changeText(screen.getByPlaceholderText('Or type a note'), 'hello');
+    fireEvent.press(screen.getByTestId('send'));
+    await waitFor(() => expect(h.media.startLarge).toHaveBeenCalledTimes(1));
+    expect(h.media.startLarge).toHaveBeenCalledWith(peer.deviceId, refs('a.jpg', 'b.jpg'), { album: true });
+    expect(send).toHaveBeenCalledWith({ peerDeviceId: peer.deviceId, text: 'hello' });
+    expect(send.mock.invocationCallOrder[0]).toBeLessThan(h.media.startLarge.mock.invocationCallOrder[0]);
+    await waitFor(() => expect(screen.queryByTestId('chip-album')).toBeNull());
+    expect(h.media.release).toHaveBeenCalledWith(albumTokens);
+  });
+
+  it('a failed startLarge keeps the album staged and shows the error', async () => {
+    const h = host();
+    h.media.startLarge.mockRejectedValue(new Error('PLAN_BUSY'));
+    await stageAlbumOnly(h);
+    fireEvent.press(screen.getByTestId('send'));
+    expect(await screen.findByText('A large send is already running for this device.')).toBeTruthy();
+    expect(screen.getByTestId('chip-album')).toBeTruthy();
+    expect(h.media.release).not.toHaveBeenCalled();
+  });
+
+  it('an album and a large photo selection send nothing and say why', async () => {
+    const h = host();
+    h.media.fits.mockResolvedValue(false);
+    const { engine } = await stageAlbumOnly(h, fakeEngine([peer]), true);
+    const send = jest.spyOn(engine, 'send');
+    fireEvent.press(screen.getByTestId('send'));
+    expect(await screen.findByText('Send the album and the large photo selection one after the other.')).toBeTruthy();
+    expect(send).not.toHaveBeenCalled();
+    expect(h.media.startLarge).not.toHaveBeenCalled();
+    expect(screen.getByTestId('chip-album')).toBeTruthy();
+    expect(screen.getByTestId('chip-media-t-a.jpg')).toBeTruthy();
+  });
+
+  it('the album tokens stay held while Send runs and the screen closes', async () => {
+    const h = host();
+    let finish: () => void = () => {};
+    h.media.startLarge.mockImplementation(() => new Promise<void>((r) => { finish = r; }));
+    const { unmount } = await stageAlbumOnly(h);
+    fireEvent.press(screen.getByTestId('send'));
+    await waitFor(() => expect(h.media.startLarge).toHaveBeenCalledTimes(1));
+    unmount();
+    await settle();
+    expect(h.media.release).not.toHaveBeenCalled();
+    await act(async () => { finish(); });
+    await settle();
+    expect(h.media.release).toHaveBeenCalledTimes(1);
+    expect(h.media.release).toHaveBeenCalledWith(albumTokens);
+  });
+
+  it('the screen closes while startLarge is pending and then fails: the album tokens are released once', async () => {
+    const h = host();
+    let fail: (e: Error) => void = () => {};
+    h.media.startLarge.mockImplementation(() => new Promise<void>((_r, rej) => { fail = rej; }));
+    const { unmount } = await stageAlbumOnly(h);
+    fireEvent.press(screen.getByTestId('send'));
+    await waitFor(() => expect(h.media.startLarge).toHaveBeenCalledTimes(1));
+    unmount();
+    await settle();
+    expect(h.media.release).not.toHaveBeenCalled();
+    await act(async () => { fail(new Error('PLAN_BUSY')); });
+    await settle();
+    expect(h.media.release).toHaveBeenCalledTimes(1);
+    expect(h.media.release).toHaveBeenCalledWith(albumTokens);
+  });
+
+  it('a photo in a photo chip and in the album keeps its access until the album is sent', async () => {
+    const h = host();
+    const seen: string[][] = [];
+    h.media.startLarge.mockImplementation(async () => {
+      seen.push(...h.media.release.mock.calls.map((c) => c[0]));
+    });
+    await stageAlbumOnly(h, fakeEngine([peer]), true);
+    fireEvent.press(screen.getByTestId('send'));
+    await waitFor(() => expect(h.media.startLarge).toHaveBeenCalledTimes(1));
+    expect(seen.flat()).not.toContain('t-a.jpg');
+    await waitFor(() => expect(screen.queryByTestId('chip-album')).toBeNull());
+    const all = h.media.release.mock.calls.flatMap((c) => c[0]);
+    expect(all.filter((t) => t === 't-a.jpg')).toHaveLength(1);
+    expect(all.filter((t) => t === 't-b.jpg')).toHaveLength(1);
+  });
+
+  it('a failed note send keeps the album staged and does not start it', async () => {
+    const h = host();
+    const { engine } = await stageAlbumOnly(h);
+    jest.spyOn(engine, 'send').mockRejectedValue(new Error('refused'));
+    fireEvent.changeText(screen.getByPlaceholderText('Or type a note'), 'hello');
+    fireEvent.press(screen.getByTestId('send'));
+    expect(await screen.findByText('That send did not go through')).toBeTruthy();
+    expect(h.media.startLarge).not.toHaveBeenCalled();
+    expect(screen.getByTestId('chip-album')).toBeTruthy();
+    expect(h.media.release).not.toHaveBeenCalled();
+  });
 });
 
 describe('ThreadScreen large selection', () => {
