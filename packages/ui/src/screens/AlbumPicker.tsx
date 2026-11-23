@@ -48,27 +48,23 @@ function sendLabel(a: Album): string {
   if (a.count === 0) return 'This album is empty';
   if (tooMany(a)) return 'This album is too large';
   const size = humanBytes(a.bytes);
-  return `Send album "${a.name}" · ${a.count} ${a.count === 1 ? 'item' : 'items'}${size !== '' ? ` · ${size}` : ''}`;
+  return `Add album "${a.name}" · ${a.count} ${a.count === 1 ? 'item' : 'items'}${size !== '' ? ` · ${size}` : ''}`;
 }
 
 /**
- * A picker for a whole album. The fallback button opens the system
- * picker (`onPickIndividual`), so a user who denies access can still send.
- * The picker reads the access again when the app comes back to the foreground
- * and before each action. A loss of access ends a staging that runs.
+ * A picker for a whole album. The button stages the album: it calls `onAdd`
+ * with the album and its refs, then closes. The picker sends nothing. The
+ * fallback button opens the system picker (`onPickIndividual`), so a user who
+ * denies access can still add files. The picker reads the access again when
+ * the app comes back to the foreground and before each action. A loss of
+ * access while the refs load ends that read.
  */
-export function AlbumPicker({ host, onClose, onPickIndividual, onSend, onCancelStaging }: {
+export function AlbumPicker({ host, onClose, onPickIndividual, onAdd }: {
   host: AlbumHost;
   onClose: () => void;
   onPickIndividual: () => void;
-  /** Starts the send of the refs. The picker closes when it resolves. */
-  onSend: (refs: MediaRef[]) => Promise<void>;
-  /**
-   * Stops a send that `onSend` started and that has not resolved. The picker
-   * calls it only after it called `onSend`. It reads the newest value, so an
-   * inline function is safe.
-   */
-  onCancelStaging?: () => void;
+  /** Stages the album and its refs. It is synchronous. The picker closes right after it. */
+  onAdd: (album: Album, refs: MediaRef[]) => void;
 }) {
   const [access, setAccess] = useState<AlbumAccess | null>(null);
   // True after a request that the user refused, or after a loss of access.
@@ -87,23 +83,12 @@ export function AlbumPicker({ host, onClose, onPickIndividual, onSend, onCancelS
   const stagingRef = useRef(false);
   const accessRef = useRef<AlbumAccess | null>(null);
   const selId = useRef<string | null>(null);
-  // True after `onSend` started the album plan of the current staging. Before
-  // that, no album plan runs, and a stop of the peer stops another plan.
-  const startedRef = useRef(false);
-  // The newest cancel of the parent. A ref, so a parent that passes a new
-  // function on each render does not re-run the access effect below.
-  const cancelRef = useRef(onCancelStaging);
-  cancelRef.current = onCancelStaging;
 
   const endStaging = useCallback(() => {
     if (!stagingRef.current) return;
     stagingRef.current = false;
     stageSeq.current += 1;
     setStaging(false);
-    if (startedRef.current) {
-      startedRef.current = false;
-      cancelRef.current?.();
-    }
   }, []);
 
   const apply = useCallback((a: AlbumAccess) => {
@@ -192,7 +177,6 @@ export function AlbumPicker({ host, onClose, onPickIndividual, onSend, onCancelS
     if (!(await check())) return;
     const mine = ++stageSeq.current;
     stagingRef.current = true;
-    startedRef.current = false;
     setStaging(true);
     setError(null);
     const current = () => alive.current && mine === stageSeq.current;
@@ -207,15 +191,13 @@ export function AlbumPicker({ host, onClose, onPickIndividual, onSend, onCancelS
         setError(TOO_MANY);
         return;
       }
-      startedRef.current = true;
-      await onSend(refs);
-      if (current()) onClose();
+      onAdd(album, refs);
+      onClose();
     } catch {
       if (current()) setError('Daak could not read this album.');
     } finally {
       if (mine === stageSeq.current) {
         stagingRef.current = false;
-        startedRef.current = false;
         if (alive.current) setStaging(false);
       }
     }

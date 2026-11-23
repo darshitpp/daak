@@ -24,7 +24,7 @@ import { FolderSheet } from '../components/FolderSheet';
 import { ChipThumb, memoThumbs, visibleKeys } from '../components/Preview';
 import { Sheet } from '../components/Sheet';
 import { focusNative } from '../components/focusNative';
-import { AlbumPicker, type AlbumHost } from './AlbumPicker';
+import { AlbumPicker, type Album, type AlbumHost } from './AlbumPicker';
 import { useToast } from '../components/Toast';
 import { Btn, Empty, Note, ProgressBar, Status, deviceLabel, presenceOf, type DeviceNoun } from '../components/ds';
 import type { InboxActions } from '../inbox-actions';
@@ -587,7 +587,7 @@ export function ThreadScreen({
   };
 
   // The staged copies go with the composer. The held refs give back their
-  // access, except the refs of a large send that is starting: `submit` gives
+  // access (the album tokens too), except the refs of a large send that is starting: `submit` gives
   // them back when it ends.
   const discardRef = useRef(discard);
   discardRef.current = discard;
@@ -838,15 +838,26 @@ export function ThreadScreen({
     setPickError(null);
     setAlbumsOpen(true);
   };
-  const sendAlbum = async (refs: MediaRef[]) => {
-    if (!media?.startLarge) return;
-    try {
-      await media.startLarge(peerDeviceId, refs, { album: true });
-    } catch (e) {
-      if (alive.current) setPickError(largeSendError(e));
-      return;
-    }
-    schedule();
+  // A picked album stays staged as one chip. `owned` is the tokens that this
+  // album holds: a token that a photo chip holds is not in it.
+  const [stagedAlbum, setStagedAlbum] = useState<{ album: Album; refs: MediaRef[]; owned: string[] } | null>(null);
+  const stagedAlbumRef = useRef(stagedAlbum);
+  stagedAlbumRef.current = stagedAlbum;
+  const removeAlbum = () => {
+    const cur = stagedAlbumRef.current;
+    if (!cur) return;
+    stagedAlbumRef.current = null;
+    setStagedAlbum(null);
+    release(cur.owned);
+  };
+  const stageAlbum = (album: Album, albumRefs: MediaRef[]) => {
+    if (sendingRef.current || !alive.current) return;
+    removeAlbum();
+    const owned = [...new Set(albumRefs.map((r) => r.token))].filter((t) => !heldTokens.current.has(t));
+    hold(owned);
+    const next = { album, refs: albumRefs, owned };
+    stagedAlbumRef.current = next;
+    setStagedAlbum(next);
   };
 
   // The merged picker of iOS and macOS. iOS copies each pick first, so Send
@@ -1160,6 +1171,25 @@ export function ThreadScreen({
         accessibilityRole="button"
         accessibilityLabel={`Remove ${base(p)}`}
         testID={`remove-${base(p)}`}
+        hitSlop={8}
+      >
+        <Text style={ui.chipLabelOn}>×</Text>
+      </Pressable>
+    </View>
+  );
+
+  // An album chip has one target: the x removes the album.
+  const albumChip = (a: { album: Album; refs: MediaRef[] }) => (
+    <View style={ui.chip} testID="chip-album">
+      <Text style={ui.chipLabel} numberOfLines={1}>
+        {`${a.album.name} · ${plural(a.refs.length, 'item', 'items')}`}
+      </Text>
+      <Pressable
+        onPress={removeAlbum}
+        disabled={sending}
+        accessibilityRole="button"
+        accessibilityLabel={`Remove ${a.album.name}`}
+        testID="remove-album"
         hitSlop={8}
       >
         <Text style={ui.chipLabelOn}>×</Text>
@@ -1554,7 +1584,7 @@ export function ThreadScreen({
 
       <ComposerWrap avoid={keyboardAvoiding}>
       <View style={ui.composer}>
-        {files.length > 0 || mediaRefs.length > 0 || preparing ? (
+        {files.length > 0 || mediaRefs.length > 0 || stagedAlbum !== null || preparing ? (
           <View style={ui.stackSm}>
             <View style={[ui.row, { flexWrap: 'wrap' }]}>
               {folded ? (
@@ -1592,6 +1622,7 @@ export function ThreadScreen({
                   </Pressable>
                 </View>
               ))}
+              {stagedAlbum ? albumChip(stagedAlbum) : null}
               {preparing ? (
                 <View style={ui.chip} testID="prepare-chip">
                   <Text style={ui.chipLabel}>Preparing…</Text>
@@ -1783,8 +1814,7 @@ export function ThreadScreen({
             onClose={() => setAlbumsOpen(false)}
             // The screen stays under the system picker. A cancel returns to it.
             onPickIndividual={() => { void pickMedia().then((leave) => { if (leave && alive.current) setAlbumsOpen(false); }); }}
-            onSend={sendAlbum}
-            onCancelStaging={() => { if (batch) void Promise.resolve(batch.stop(peerDeviceId)).catch(() => {}); }}
+            onAdd={stageAlbum}
           />
         </View>
       ) : null}

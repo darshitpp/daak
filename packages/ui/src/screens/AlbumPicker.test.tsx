@@ -35,8 +35,7 @@ function mountPicker(host: AlbumHost, extra: Partial<React.ComponentProps<typeof
     host,
     onClose: jest.fn(),
     onPickIndividual: jest.fn(),
-    onSend: jest.fn(async (_refs: MediaRef[]) => {}),
-    onCancelStaging: jest.fn(),
+    onAdd: jest.fn((_album: Album, _refs: MediaRef[]) => {}),
     ...extra,
   };
   render(<AlbumPicker {...props} />);
@@ -108,16 +107,16 @@ describe('AlbumPicker', () => {
     mountPicker(host);
     const card = await screen.findByTestId('album-card-a0');
     fireEvent.press(card);
-    await screen.findByText(/^Send album /);
+    await screen.findByText(/^Add album /);
     expect(screen.getByTestId('album-check-a0')).toBeTruthy();
     fireEvent.press(screen.getByTestId('album-card-a0'));
     await waitFor(() => expect(screen.queryByTestId('album-check-a0')).toBeNull());
-    expect(screen.queryByText(/^Send album /)).toBeNull();
+    expect(screen.queryByText(/^Add album /)).toBeNull();
     expect(screen.getByText('Choose an album')).toBeTruthy();
     expect(screen.getByTestId('album-send').props.accessibilityState?.disabled).toBe(true);
     // A new tap selects it again.
     fireEvent.press(screen.getByTestId('album-card-a0'));
-    await screen.findByText(/^Send album /);
+    await screen.findByText(/^Add album /);
   });
 
   it('the album list keeps its Close button and has no Cancel', async () => {
@@ -230,7 +229,7 @@ describe('AlbumPicker', () => {
     const button = screen.getByTestId('album-send');
     expect(button.props.accessibilityState?.disabled).toBe(true);
     fireEvent.press(button);
-    expect(props.onSend).not.toHaveBeenCalled();
+    expect(props.onAdd).not.toHaveBeenCalled();
   });
 
   it('an album above 8000 items disables the button and names the limit', async () => {
@@ -245,13 +244,13 @@ describe('AlbumPicker', () => {
     await screen.findByText(TOO_MANY);
     expect(screen.getByTestId('album-send').props.accessibilityState?.disabled).toBe(true);
     fireEvent.press(screen.getByTestId('album-send'));
-    expect(props.onSend).not.toHaveBeenCalled();
+    expect(props.onAdd).not.toHaveBeenCalled();
     // The link opens the system picker, so the user can pick fewer.
     fireEvent.press(screen.getByTestId('album-fallback'));
     expect(props.onPickIndividual).toHaveBeenCalledTimes(1);
 
     fireEvent.press(screen.getByTestId('album-card-max'));
-    await screen.findByText(/^Send album "Max" · 8000 items/);
+    await screen.findByText(/^Add album "Max" · 8000 items/);
     expect(screen.queryByText(TOO_MANY)).toBeNull();
     expect(screen.getByTestId('album-send').props.accessibilityState?.disabled).toBe(false);
   });
@@ -262,7 +261,7 @@ describe('AlbumPicker', () => {
     expect(largeSendError(new Error('PLAN_TOO_LARGE: 1001 batches, the limit is 1000'))).toBe(stock);
   });
 
-  it('the send button names the album and sends its refs', async () => {
+  it('the button reads Add album and a press stages the refs with the album', async () => {
     const refs: MediaRef[] = [
       { token: 't1', name: 'a.jpg', size: MIB },
       { token: 't2', name: 'b.jpg', size: MIB, iCloud: true },
@@ -270,7 +269,7 @@ describe('AlbumPicker', () => {
     const { host } = makeHost({ albums: [{ id: 'trip', name: 'Trip', count: 124, bytes: 1.8 * 1024 ** 3 }], refs, iCloud: true });
     const props = mountPicker(host);
     fireEvent.press(await screen.findByTestId('album-card-trip'));
-    await screen.findByText('Send album "Trip" · 124 items · 1.8 GB');
+    await screen.findByText('Add album "Trip" · 124 items · 1.8 GB');
     expect(screen.getByTestId('album-check-trip')).toBeTruthy();
     expect(screen.getByText('Photos can hold their location. Daak sends the file as it is.')).toBeTruthy();
     // An iCloud item downloads over the internet first. The screen says so. The option leaves it out.
@@ -280,7 +279,7 @@ describe('AlbumPicker', () => {
     expect(screen.getByTestId('album-skip-icloud').props.value).toBe(false);
     fireEvent(screen.getByTestId('album-skip-icloud'), 'valueChange', true);
     fireEvent.press(screen.getByTestId('album-send'));
-    await waitFor(() => expect(props.onSend).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(props.onAdd).toHaveBeenCalledTimes(1));
     expect(host.refs).toHaveBeenLastCalledWith('trip', { skipICloud: true });
     await waitFor(() => expect(props.onClose).toHaveBeenCalledTimes(1));
     fireEvent.press(screen.getByTestId('album-fallback'));
@@ -293,110 +292,90 @@ describe('AlbumPicker', () => {
     const { host } = makeHost({ albums: [{ id: 'r', name: 'Recents', count: 3, bytes: 0 }] });
     mountPicker(host);
     fireEvent.press(await screen.findByTestId('album-card-r'));
-    expect(await screen.findByText('Send album "Recents" · 3 items')).toBeTruthy();
+    expect(await screen.findByText('Add album "Recents" · 3 items')).toBeTruthy();
     expect(screen.queryByText(/0 B/)).toBeNull();
   });
 
-  it('a permission revoked while the picker is open ends staging and shows the link', async () => {
+  it('nothing starts a send or stops a plan: the picker has no cancel path', async () => {
+    const { host } = makeHost();
+    const props = mountPicker(host);
+    fireEvent.press(await screen.findByTestId('album-card-a1'));
+    await screen.findByText(/^Add album "Album 1"/);
+    fireEvent.press(screen.getByTestId('album-send'));
+    await waitFor(() => expect(props.onClose).toHaveBeenCalledTimes(1));
+    expect(props.onAdd).toHaveBeenCalledTimes(1);
+    expect(Object.keys(props).sort()).toEqual(['host', 'onAdd', 'onClose', 'onPickIndividual']);
+  });
+
+  it('an empty album and an album over 8000 items still do not stage', async () => {
+    const { host } = makeHost({
+      albums: [
+        { id: 'e', name: 'Empty', count: 0, bytes: 0 },
+        { id: 'big', name: 'Recents', count: 8001, bytes: 8001 * MIB },
+      ],
+    });
+    const props = mountPicker(host);
+    fireEvent.press(await screen.findByTestId('album-card-e'));
+    await screen.findByText('This album is empty');
+    fireEvent.press(screen.getByTestId('album-send'));
+    fireEvent.press(screen.getByTestId('album-card-big'));
+    await screen.findByText(TOO_MANY);
+    fireEvent.press(screen.getByTestId('album-send'));
+    expect(props.onAdd).not.toHaveBeenCalled();
+    expect(props.onClose).not.toHaveBeenCalled();
+  });
+
+  it('a loss of access while the picker is open shows the link', async () => {
     let onChange: ((s: string) => void) | null = null;
-    const remove = jest.fn();
     jest.spyOn(AppState, 'addEventListener').mockImplementation(((_t: string, h: (s: string) => void) => {
       onChange = h;
-      return { remove };
+      return { remove: jest.fn() };
     }) as never);
     const { host, setState } = makeHost();
-    let finish!: () => void;
-    const onSend = jest.fn(() => new Promise<void>((r) => { finish = r; }));
-    const props = mountPicker(host, { onSend });
+    mountPicker(host);
     fireEvent.press(await screen.findByTestId('album-card-a1'));
-    await screen.findByText(/^Send album "Album 1"/);
-    fireEvent.press(screen.getByTestId('album-send'));
-    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
-    // The user turns access off in Settings and comes back.
+    await screen.findByText(/^Add album "Album 1"/);
     setState('denied');
     await act(async () => { onChange!('active'); });
     await screen.findByText('Daak needs access to your photos');
-    expect(props.onCancelStaging).toHaveBeenCalledTimes(1);
     expect(screen.getByText(FALLBACK)).toBeTruthy();
-    // The ended staging does not close the picker.
-    await act(async () => { finish(); });
-    expect(props.onClose).not.toHaveBeenCalled();
   });
-});
 
-describe('AlbumPicker: the staging cancel (final review A3)', () => {
-  afterEach(() => jest.restoreAllMocks());
-
-  const captureAppState = () => {
-    const handlers: Array<(s: string) => void> = [];
-    const add = jest.spyOn(AppState, 'addEventListener').mockImplementation(((_t: string, h: (s: string) => void) => {
-      handlers.push(h);
+  it('a revoke during the refs read does not stage', async () => {
+    let onChange: ((s: string) => void) | null = null;
+    jest.spyOn(AppState, 'addEventListener').mockImplementation(((_t: string, h: (s: string) => void) => {
+      onChange = h;
       return { remove: jest.fn() };
     }) as never);
-    return { add, fire: (s: string) => handlers.forEach((h) => h(s)) };
-  };
-
-  it('a parent re-render does not re-read access or re-subscribe', async () => {
-    const { add } = captureAppState();
-    const { host } = makeHost();
-    const base = {
-      host,
-      onClose: jest.fn(),
-      onPickIndividual: jest.fn(),
-      onSend: jest.fn(async (_refs: MediaRef[]) => {}),
-    };
-    // The parent passes a new inline function on each render, as ThreadScreen does.
-    const { rerender } = render(<AlbumPicker {...base} onCancelStaging={() => {}} />);
-    await screen.findByTestId('album-card-a0');
-    const reads = host.access.mock.calls.length;
-    const subs = add.mock.calls.length;
-    rerender(<AlbumPicker {...base} onCancelStaging={() => {}} />);
-    rerender(<AlbumPicker {...base} onCancelStaging={() => {}} />);
-    await act(async () => {});
-    expect(host.access).toHaveBeenCalledTimes(reads);
-    expect(add).toHaveBeenCalledTimes(subs);
-  });
-
-  it('a revoke during the refs read does not stop another batch', async () => {
-    const { fire } = captureAppState();
     const { host, setState } = makeHost();
     let giveRefs!: (r: MediaRef[]) => void;
-    const onSend = jest.fn(async (_refs: MediaRef[]) => {});
-    const props = mountPicker(host, { onSend });
+    const props = mountPicker(host);
     fireEvent.press(await screen.findByTestId('album-card-a1'));
-    await screen.findByText(/^Send album "Album 1"/);
-    // The send reads the refs again. That read waits.
+    await screen.findByText(/^Add album "Album 1"/);
     host.refs.mockImplementationOnce(() => new Promise<MediaRef[]>((r) => { giveRefs = r; }));
     fireEvent.press(screen.getByTestId('album-send'));
     await waitFor(() => expect(host.refs).toHaveBeenCalledWith('a1', { skipICloud: false }));
-    // Access is lost before the album plan starts.
     setState('denied');
-    await act(async () => { fire('active'); });
+    await act(async () => { onChange!('active'); });
     await screen.findByText('Daak needs access to your photos');
-    // No album plan runs. A stop now stops the other batch of this peer.
-    expect(props.onCancelStaging).not.toHaveBeenCalled();
     await act(async () => { giveRefs([{ token: 't1', name: 'a.jpg', size: MIB }]); });
-    expect(onSend).not.toHaveBeenCalled();
+    expect(props.onAdd).not.toHaveBeenCalled();
+    expect(props.onClose).not.toHaveBeenCalled();
   });
 
-  it('a rejected access read keeps the last state and does not cancel staging', async () => {
-    const { fire } = captureAppState();
+  it('a parent re-render does not re-read access or re-subscribe', async () => {
+    const add = jest.spyOn(AppState, 'addEventListener');
     const { host } = makeHost();
-    let finish!: () => void;
-    const onSend = jest.fn(() => new Promise<void>((r) => { finish = r; }));
-    const props = mountPicker(host, { onSend });
-    fireEvent.press(await screen.findByTestId('album-card-a1'));
-    await screen.findByText(/^Send album "Album 1"/);
-    fireEvent.press(screen.getByTestId('album-send'));
-    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
-    // The read of the access fails. It is not an answer.
-    host.access.mockRejectedValueOnce(new Error('E_BUSY'));
-    await act(async () => { fire('active'); });
-    expect(screen.queryByText('Daak needs access to your photos')).toBeNull();
-    expect(screen.getByTestId('album-card-a1')).toBeTruthy();
-    expect(props.onCancelStaging).not.toHaveBeenCalled();
-    await act(async () => { finish(); });
-    expect(props.onClose).toHaveBeenCalledTimes(1);
+    const base = { host, onClose: jest.fn(), onPickIndividual: jest.fn(), onAdd: jest.fn() };
+    const { rerender } = render(<AlbumPicker {...base} />);
+    await screen.findByTestId('album-card-a0');
+    const reads = host.access.mock.calls.length;
+    const subs = add.mock.calls.length;
+    rerender(<AlbumPicker {...base} />);
+    rerender(<AlbumPicker {...base} />);
+    await act(async () => {});
+    expect(host.access).toHaveBeenCalledTimes(reads);
+    expect(add).toHaveBeenCalledTimes(subs);
   });
 });
 
@@ -476,12 +455,11 @@ describe('the Add sheet', () => {
     expect(await screen.findByTestId('album-picker')).toBeTruthy();
     expect(m.pick).not.toHaveBeenCalled();
     fireEvent.press(await screen.findByTestId('album-card-trip'));
-    await screen.findByText(/^Send album "Trip"/);
+    await screen.findByText(/^Add album "Trip"/);
     fireEvent.press(screen.getByTestId('album-send'));
-    // An album send always goes through the batch path.
-    await waitFor(() => expect(m.startLarge).toHaveBeenCalledTimes(1));
-    expect(m.startLarge.mock.calls[0][0]).toBe(peer.deviceId);
-    expect(m.startLarge.mock.calls[0][2]).toEqual({ album: true });
+    // An album stages as one chip. Nothing sends yet.
+    expect(await screen.findByText('Trip · 1 item')).toBeTruthy();
+    expect(m.startLarge).not.toHaveBeenCalled();
     await waitFor(() => expect(screen.queryByTestId('album-picker')).toBeNull());
   });
 });

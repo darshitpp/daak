@@ -2411,6 +2411,148 @@ describe('ThreadScreen add photos', () => {
 });
 
 // Task 10c: a selection that does not fit starts a large send.
+describe('ThreadScreen staged album', () => {
+  afterEach(async () => { await settle(0); });
+
+  const refs = (...names: string[]) => names.map((n) => ({ token: `t-${n}`, name: n, size: 10 }));
+  const MIB = 1024 * 1024;
+  const albumsOf = (items: MediaRef[], name = 'Holiday', id = 'holiday') => ({
+    access: jest.fn(async () => 'full' as const),
+    request: jest.fn(async () => 'full' as const),
+    list: jest.fn(async () => [{ id, name, count: items.length, bytes: items.length * MIB }]),
+    refs: jest.fn(async () => items),
+    openSettings: jest.fn(),
+  });
+  const host = (items: MediaRef[] = refs('a.jpg', 'b.jpg')) => {
+    const media = {
+      pick: jest.fn<Promise<MediaRef[]>, []>(async () => refs('a.jpg')),
+      materialize: jest.fn<Promise<string>, [string]>(async (t) => `/cache/daak-send/${t}`),
+      fits: jest.fn<Promise<boolean>, [MediaRef[]]>(async () => true),
+      startLarge: jest.fn<Promise<void>, [string, MediaRef[], { album?: boolean }?]>(async () => {}),
+      hold: jest.fn<void, [string[]]>(),
+      release: jest.fn<Promise<void>, [string[]]>(async () => {}),
+    };
+    return { media, albums: albumsOf(items), onPickFiles: jest.fn(async () => [] as string[]), onPickFolder: jest.fn(async (): Promise<string | null> => null), discardPickedCopy: jest.fn(async () => {}) };
+  };
+  const openPicker = async () => {
+    fireEvent.press(screen.getByTestId('pick-files'));
+    fireEvent.press(screen.getByTestId('pick-menu-photos'));
+    await screen.findByTestId('album-picker');
+  };
+  const pickAlbum = async (id = 'holiday') => {
+    fireEvent.press(await screen.findByTestId(`album-card-${id}`));
+    await screen.findByText(/^Add album "/);
+    fireEvent.press(screen.getByTestId('album-send'));
+  };
+
+  it('picking an album stages a chip with the name and the count and sends nothing', async () => {
+    const h = host();
+    mount(fakeEngine([peer]), h);
+    await screen.findByText('Nothing here yet');
+    await openPicker();
+    await pickAlbum();
+    expect(await screen.findByText('Holiday · 2 items')).toBeTruthy();
+    expect(screen.getByTestId('chip-album')).toBeTruthy();
+    expect(h.media.startLarge).not.toHaveBeenCalled();
+    expect(h.media.hold).toHaveBeenCalledWith(['t-a.jpg', 't-b.jpg']);
+    await waitFor(() => expect(screen.queryByTestId('album-picker')).toBeNull());
+  });
+
+  it('the x of the album chip removes it and gives back its access', async () => {
+    const h = host();
+    mount(fakeEngine([peer]), h);
+    await screen.findByText('Nothing here yet');
+    await openPicker();
+    await pickAlbum();
+    await screen.findByTestId('chip-album');
+    fireEvent.press(screen.getByTestId('remove-album'));
+    expect(screen.queryByTestId('chip-album')).toBeNull();
+    expect(h.media.release).toHaveBeenCalledWith(['t-a.jpg', 't-b.jpg']);
+  });
+
+  it('a second album replaces the first and gives back the first access', async () => {
+    const h = host();
+    mount(fakeEngine([peer]), h);
+    await screen.findByText('Nothing here yet');
+    await openPicker();
+    await pickAlbum();
+    await screen.findByText('Holiday · 2 items');
+    h.albums.list.mockResolvedValue([{ id: 'trip', name: 'Trip', count: 1, bytes: MIB }]);
+    h.albums.refs.mockResolvedValue(refs('c.jpg'));
+    await openPicker();
+    await pickAlbum('trip');
+    expect(await screen.findByText('Trip · 1 item')).toBeTruthy();
+    expect(screen.queryByText('Holiday · 2 items')).toBeNull();
+    expect(screen.getAllByTestId('chip-album')).toHaveLength(1);
+    expect(h.media.release).toHaveBeenCalledWith(['t-a.jpg', 't-b.jpg']);
+    expect(h.media.release).not.toHaveBeenCalledWith(['t-c.jpg']);
+  });
+
+  it('a photo that a photo chip holds stays held when the album is removed', async () => {
+    const h = host();
+    mount(fakeEngine([peer]), h);
+    await screen.findByText('Nothing here yet');
+    fireEvent.press(screen.getByTestId('pick-files'));
+    fireEvent.press(screen.getByTestId('pick-menu-photos'));
+    // With albums set, the row opens the picker. Use the fallback to pick a photo.
+    fireEvent.press(await screen.findByTestId('album-fallback'));
+    await screen.findByTestId('chip-media-t-a.jpg');
+    await openPicker();
+    await pickAlbum();
+    await screen.findByTestId('chip-album');
+    expect(h.media.hold).toHaveBeenLastCalledWith(['t-b.jpg']);
+    fireEvent.press(screen.getByTestId('remove-album'));
+    expect(h.media.release).toHaveBeenCalledWith(['t-b.jpg']);
+    expect(h.media.release).not.toHaveBeenCalledWith(expect.arrayContaining(['t-a.jpg']));
+  });
+
+  it('an album staged alone shows its chip', async () => {
+    mount(fakeEngine([peer]), host());
+    await screen.findByText('Nothing here yet');
+    await openPicker();
+    await pickAlbum();
+    expect(await screen.findByTestId('chip-album')).toBeTruthy();
+    expect(screen.queryByTestId('files-review')).toBeNull();
+    expect(screen.queryByTestId(/^chip-media-/)).toBeNull();
+  });
+
+  it('an album pick during a running send is ignored', async () => {
+    const h = host();
+    let finish: (p: string) => void = () => {};
+    h.media.materialize.mockImplementation(() => new Promise<string>((r) => { finish = r; }));
+    mount(fakeEngine([peer]), h);
+    await screen.findByText('Nothing here yet');
+    fireEvent.press(screen.getByTestId('pick-files'));
+    fireEvent.press(screen.getByTestId('pick-menu-photos'));
+    fireEvent.press(await screen.findByTestId('album-fallback'));
+    await screen.findByTestId('chip-media-t-a.jpg');
+    await openPicker();
+    fireEvent.press(screen.getByTestId('send'));
+    await waitFor(() => expect(h.media.materialize).toHaveBeenCalled());
+    await pickAlbum();
+    await waitFor(() => expect(screen.queryByTestId('album-picker')).toBeNull());
+    await settle();
+    expect(screen.queryByTestId('chip-album')).toBeNull();
+    expect(h.media.hold).not.toHaveBeenCalledWith(['t-b.jpg']);
+    await act(async () => { finish('/cache/daak-send/t-a.jpg'); });
+  });
+
+  it('the album chip stays beside file and photo chips', async () => {
+    const h = host();
+    h.onPickFiles.mockResolvedValueOnce(['/tmp/note.txt']);
+    mount(fakeEngine([peer]), h);
+    await screen.findByText('Nothing here yet');
+    fireEvent.press(screen.getByTestId('pick-files'));
+    fireEvent.press(screen.getByTestId('pick-menu-photos'));
+    fireEvent.press(await screen.findByTestId('album-fallback'));
+    await screen.findByTestId('chip-media-t-a.jpg');
+    await openPicker();
+    await pickAlbum();
+    expect(await screen.findByTestId('chip-album')).toBeTruthy();
+    expect(screen.getByTestId('chip-media-t-a.jpg')).toBeTruthy();
+  });
+});
+
 describe('ThreadScreen large selection', () => {
   afterEach(async () => { await settle(0); });
 
