@@ -445,6 +445,8 @@ class DaakFsPathsModule(reactContext: ReactApplicationContext) :
     val dirs = HashMap<String, Uri?>()
     // Task 12b (F4): the root name that this call uses for each requested root.
     val roots = HashMap<String, String>()
+    // The child names (lower case) of each parent, read once for each parent.
+    val childNames = HashMap<Uri, MutableSet<String>>()
     val out = input.mapIndexed { i, path ->
       val src = File(path)
       if (path.isEmpty() || !src.exists()) return@mapIndexed path
@@ -456,12 +458,15 @@ class DaakFsPathsModule(reactContext: ReactApplicationContext) :
           safDir(treeUri, root, parts).also { dirs[key] = it }
         }
         if (parent == null) return@mapIndexed path
-        val dest = DocumentsContract.createDocument(resolver, parent, guessMime(src.name), src.name)
+        val names = childNames.getOrPut(parent) { safChildNames(treeUri, parent) }
+        val name = ReceivedName.free(src.name) { names.contains(it.lowercase()) }
+        val dest = DocumentsContract.createDocument(resolver, parent, guessMime(name), name)
         if (dest == null) return@mapIndexed path
         resolver.openOutputStream(dest)?.use { o ->
           src.inputStream().use { input -> input.copyTo(o) }
         } ?: return@mapIndexed path
         src.delete()
+        names.add(name.lowercase())
         dest.toString()
       } catch (_: Throwable) {
         path
@@ -560,6 +565,36 @@ class DaakFsPathsModule(reactContext: ReactApplicationContext) :
     return chosen
   }
 
+  /** The display names (lower case) of the children of `parent` in the tree. */
+  private fun safChildNames(treeUri: Uri, parent: Uri): MutableSet<String> {
+    val children = DocumentsContract.buildChildDocumentsUriUsingTree(
+        treeUri, DocumentsContract.getDocumentId(parent))
+    val names = HashSet<String>()
+    reactApplicationContext.contentResolver.query(
+        children, arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)?.use { c ->
+      while (c.moveToNext()) {
+        c.getString(0)?.let { names.add(it.lowercase()) }
+      }
+    }
+    return names
+  }
+
+  /**
+   * True when `collection` has a row with this display name in this relative
+   * path. MediaStore stores the path with a trailing slash, so both forms match.
+   * The values are bound arguments.
+   */
+  private fun mediaNameTaken(collection: Uri, name: String, relativePath: String): Boolean {
+    val bare = relativePath.trimEnd('/')
+    reactApplicationContext.contentResolver.query(
+        collection,
+        arrayOf(MediaStore.MediaColumns._ID),
+        "${MediaStore.MediaColumns.DISPLAY_NAME} = ? AND ${MediaStore.MediaColumns.RELATIVE_PATH} IN (?, ?)",
+        arrayOf(name, bare, "$bare/"),
+        null)?.use { return it.moveToFirst() }
+    return false
+  }
+
   /**
    * Find or create each directory of `parts` below `root` in the tree. An
    * existing child directory with the same name is used again, so a second
@@ -649,10 +684,12 @@ class DaakFsPathsModule(reactContext: ReactApplicationContext) :
     }
     val resolver = reactApplicationContext.contentResolver
     val dirs = safeParts(album.split(" / ")).joinToString("/")
+    val relative = if (dirs.isEmpty()) "$folder/Daak" else "$folder/Daak/$dirs"
+    val name = ReceivedName.free(src.name) { mediaNameTaken(collection, it, relative) }
     val values = ContentValues().apply {
-      put(MediaStore.MediaColumns.DISPLAY_NAME, src.name)
+      put(MediaStore.MediaColumns.DISPLAY_NAME, name)
       put(MediaStore.MediaColumns.MIME_TYPE, mime)
-      put(MediaStore.MediaColumns.RELATIVE_PATH, if (dirs.isEmpty()) "$folder/Daak" else "$folder/Daak/$dirs")
+      put(MediaStore.MediaColumns.RELATIVE_PATH, relative)
       put(MediaStore.MediaColumns.IS_PENDING, 1)
     }
     val uri = resolver.insert(collection, values) ?: return path
@@ -726,10 +763,15 @@ class DaakFsPathsModule(reactContext: ReactApplicationContext) :
     if (mime.startsWith("image/") || mime.startsWith("video/")) return path
     val resolver = reactApplicationContext.contentResolver
     val dirs = safeParts(subdir.split("/")).map { cleanName(it) }.joinToString("/")
+    val relative = if (dirs.isEmpty()) DEFAULT_FOLDER else "$DEFAULT_FOLDER/$dirs"
+    val clean = cleanName(src.name)
+    val name = ReceivedName.free(clean) {
+      mediaNameTaken(MediaStore.Downloads.EXTERNAL_CONTENT_URI, it, relative)
+    }
     val values = ContentValues().apply {
-      put(MediaStore.MediaColumns.DISPLAY_NAME, cleanName(src.name))
+      put(MediaStore.MediaColumns.DISPLAY_NAME, name)
       put(MediaStore.MediaColumns.MIME_TYPE, mime)
-      put(MediaStore.MediaColumns.RELATIVE_PATH, if (dirs.isEmpty()) DEFAULT_FOLDER else "$DEFAULT_FOLDER/$dirs")
+      put(MediaStore.MediaColumns.RELATIVE_PATH, relative)
       put(MediaStore.MediaColumns.IS_PENDING, 1)
     }
     val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return path
@@ -769,6 +811,7 @@ class DaakFsPathsModule(reactContext: ReactApplicationContext) :
         "mp3" -> "audio/mpeg"
         "pdf" -> "application/pdf"
         "zip" -> "application/zip"
+        "apk" -> "application/vnd.android.package-archive"
         "txt" -> "text/plain"
         "json" -> "application/json"
         else -> "application/octet-stream"
