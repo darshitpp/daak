@@ -921,7 +921,9 @@ extension DaakShare {
     }
   }
 
-  /// The albums as JSON text: `[{ id, name, count, bytes }]`. `count` is the
+  /// The albums as JSON text: `[{ id, name, count, bytes, coverUri? }]`.
+  /// `coverUri` is a `file://` URI of a small JPEG of the newest item. It is
+  /// left out when the item has no local copy or the cover work ran past 4 s. `count` is the
   /// count of refs that albumRefs gives: each photo or video, plus 1 for each
   /// Live Photo (its video). An album with no photo and no video has count 0.
   /// Under limited access PhotoKit gives only the allowed assets. `[]` without
@@ -933,15 +935,21 @@ extension DaakShare {
     DispatchQueue.global(qos: .userInitiated).async {
       guard Self.canReadAlbums() else { resolve("[]"); return }
       var out: [[String: Any]] = []
+      // The cover work stops at this time. Later albums have no cover.
+      let coverDeadline = Date().addingTimeInterval(DaakThumb.coverTotalDeadline)
       for collection in Self.albumCollections() {
         let assets = Self.fetchMedia(in: collection).count
         let live = Self.fetchMedia(in: collection, liveOnly: true).count
-        out.append([
+        var row: [String: Any] = [
           "id": collection.localIdentifier,
           "name": collection.localizedTitle ?? "Album",
           "count": assets + live,
           "bytes": 0,
-        ])
+        ]
+        if let cover = DaakThumb.albumCover(collection, until: coverDeadline) {
+          row["coverUri"] = cover
+        }
+        out.append(row)
       }
       resolve(Self.albumJSON(out))
     }
@@ -1387,6 +1395,45 @@ enum DaakThumb {
     }
   }
 
+  /// The cover work of one listAlbums call stops after this many seconds.
+  static let coverTotalDeadline: TimeInterval = 4
+
+  /// The cache name of an album cover. It starts with the word "cover", so it
+  /// cannot equal a cacheName or a sendCopyName.
+  static func coverName(_ collectionId: String, _ assetId: String, _ modifiedMillis: Int64) -> String {
+    let digest = SHA256.hash(data: Data("cover\u{0}\(collectionId)\u{0}\(assetId)\u{0}\(modifiedMillis)".utf8))
+    return String(digest.map { String(format: "%02x", $0) }.joined().prefix(32)) + ".jpg"
+  }
+
+  /// The `file://` URI of the cover of `collection`, or nil. The cover is a
+  /// JPEG of the newest item. The request reads local data only: it never
+  /// downloads from iCloud. After `until` it makes no new cover.
+  static func albumCover(_ collection: PHAssetCollection, until: Date) -> String? {
+    guard Date() < until,
+          let asset = DaakShare.fetchMedia(in: collection).firstObject else { return nil }
+    let fm = FileManager.default
+    let dir = fm.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+      .appendingPathComponent("thumbs", isDirectory: true)
+    try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+    let millis = Int64(((asset.modificationDate ?? .distantPast).timeIntervalSince1970 * 1000).rounded())
+    let out = dir.appendingPathComponent(coverName(collection.localIdentifier, asset.localIdentifier, millis))
+    if let made = (try? fm.attributesOfItem(atPath: out.path))?[.size] as? NSNumber, made.int64Value > 0 {
+      try? fm.setAttributes([.modificationDate: Date()], ofItemAtPath: out.path)
+      return out.absoluteString
+    }
+    let options = PHImageRequestOptions()
+    options.isNetworkAccessAllowed = false
+    options.deliveryMode = .highQualityFormat
+    options.isSynchronous = true
+    options.resizeMode = .fast
+    var image: UIImage?
+    PHImageManager.default().requestImage(
+      for: asset, targetSize: CGSize(width: maxSide, height: maxSide),
+      contentMode: .aspectFill, options: options) { result, _ in image = result }
+    guard let cg = image?.cgImage else { return nil }
+    return write(cg, to: out)
+  }
+
   /// The first 32 hex digits of SHA-256 over the canonical path, the size, and
   /// the mtime. The name never holds the peer file name.
   static func cacheName(_ path: String, size: Int64, mtime: Int64) -> String {
@@ -1469,7 +1516,7 @@ enum DaakThumb {
   }
 
   /// Write a JPEG (quality 0.7) to a temporary file, then move it to `out`.
-  private static func write(_ image: CGImage, to out: URL) -> String? {
+  static func write(_ image: CGImage, to out: URL) -> String? {
     let fm = FileManager.default
     let tmp = out.deletingLastPathComponent()
       .appendingPathComponent("\(out.lastPathComponent).\(UUID().uuidString).tmp")
