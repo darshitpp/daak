@@ -818,7 +818,9 @@ describe('native save and move keep the folder structure', () => {
     const fn = from(kt, 'private fun saveOne(');
     // JavaScript sends the album as `album / sub`. Android needs `album/sub`.
     expect(kt).toContain('.split(" / ")');
-    expect(fn).toMatch(/RELATIVE_PATH, if \(dirs\.isEmpty\(\)\) "\$folder\/Daak" else "\$folder\/Daak\/\$dirs"\)/);
+    // The folder is built once (`relative`), checked for a free name, and then stored.
+    expect(fn).toMatch(/val relative = if \(dirs\.isEmpty\(\)\) "\$folder\/Daak" else "\$folder\/Daak\/\$dirs"/);
+    expect(fn).toMatch(/RELATIVE_PATH, relative\)/);
   });
 
   it('finds or creates each SAF directory of the subdir before the Android move', () => {
@@ -1452,7 +1454,8 @@ describe('Android documents go to Download/Daak when no folder is chosen', () =>
     expect(move.indexOf('saveDocuments(')).toBeGreaterThan(move.indexOf('treeUri == null'));
     const doc = from('private fun saveDocument(');
     expect(doc).toContain('MediaStore.Downloads.EXTERNAL_CONTENT_URI');
-    expect(doc).toMatch(/RELATIVE_PATH, if \(dirs\.isEmpty\(\)\) DEFAULT_FOLDER else "\$DEFAULT_FOLDER\/\$dirs"\)/);
+    expect(doc).toMatch(/val relative = if \(dirs\.isEmpty\(\)\) DEFAULT_FOLDER else "\$DEFAULT_FOLDER\/\$dirs"/);
+    expect(doc).toMatch(/RELATIVE_PATH, relative\)/);
     expect(doc).toContain('if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return path');
   });
 
