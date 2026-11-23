@@ -801,11 +801,13 @@ export function ThreadScreen({
       .catch(() => {});
   };
 
-  const pickMedia = () => {
+  // Resolves false when the system picker was cancelled (an empty list), so the
+  // album screen can stay. It resolves true for a pick and for an error.
+  const pickMedia = (): Promise<boolean> => {
     setMenuOpen(false);
-    if (!media) return;
+    if (!media) return Promise.resolve(true);
     setPickError(null);
-    void media.pick()
+    return media.pick()
       .then((picked) => {
         const fresh = [...new Map(picked.map((r) => [r.token, r])).values()]
           .filter((r) => !heldTokens.current.has(r.token));
@@ -813,14 +815,18 @@ export function ThreadScreen({
         // A closed screen keeps no refs, so their access goes now.
         if (!alive.current) {
           release(fresh.map((r) => r.token));
-          return;
+          return true;
         }
         setMediaRefs((cur) => {
           const next = [...cur, ...fresh.filter((r) => !cur.some((c) => c.token === r.token))];
           return next.length === cur.length ? cur : next;
         });
+        return picked.length > 0;
       })
-      .catch((e) => { if (alive.current) setPickError(mediaError(e)); });
+      .catch((e) => {
+        if (alive.current) setPickError(mediaError(e));
+        return true;
+      });
   };
 
   // An album goes to the batch path as a whole. The picker closes when the
@@ -1769,7 +1775,8 @@ export function ThreadScreen({
           <AlbumPicker
             host={albums}
             onClose={() => setAlbumsOpen(false)}
-            onPickIndividual={() => { setAlbumsOpen(false); pickMedia(); }}
+            // The screen stays under the system picker. A cancel returns to it.
+            onPickIndividual={() => { void pickMedia().then((leave) => { if (leave && alive.current) setAlbumsOpen(false); }); }}
             onSend={sendAlbum}
             onCancelStaging={() => { if (batch) void Promise.resolve(batch.stop(peerDeviceId)).catch(() => {}); }}
           />

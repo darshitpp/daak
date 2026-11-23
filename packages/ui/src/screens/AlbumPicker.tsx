@@ -164,7 +164,16 @@ export function AlbumPicker({ host, onClose, onPickIndividual, onSend, onCancelS
   };
 
   const select = async (album: Album) => {
-    if (staging || !(await check())) return;
+    if (staging) return;
+    // A tap on the selected card clears the selection.
+    if (selId.current === album.id) {
+      selId.current = null;
+      setSelected(null);
+      setSelRefs(null);
+      setError(null);
+      return;
+    }
+    if (!(await check())) return;
     selId.current = album.id;
     setSelected(album);
     setSelRefs(null);

@@ -103,6 +103,23 @@ describe('AlbumPicker', () => {
     expect(props.onPickIndividual).not.toHaveBeenCalled();
   });
 
+  it('a second tap on the selected album clears the selection', async () => {
+    const { host } = makeHost({ state: 'full' });
+    mountPicker(host);
+    const card = await screen.findByTestId('album-card-a0');
+    fireEvent.press(card);
+    await screen.findByText(/^Send album /);
+    expect(screen.getByTestId('album-check-a0')).toBeTruthy();
+    fireEvent.press(screen.getByTestId('album-card-a0'));
+    await waitFor(() => expect(screen.queryByTestId('album-check-a0')).toBeNull());
+    expect(screen.queryByText(/^Send album /)).toBeNull();
+    expect(screen.getByText('Choose an album')).toBeTruthy();
+    expect(screen.getByTestId('album-send').props.accessibilityState?.disabled).toBe(true);
+    // A new tap selects it again.
+    fireEvent.press(screen.getByTestId('album-card-a0'));
+    await screen.findByText(/^Send album /);
+  });
+
   it('the album list keeps its Close button and has no Cancel', async () => {
     const { host } = makeHost({ state: 'full' });
     mountPicker(host);
@@ -414,8 +431,8 @@ describe('the Add sheet', () => {
     expect(screen.queryByTestId('album-picker')).toBeNull();
   });
 
-  it('the Photos or Videos fallback link opens the system picker', async () => {
-    const m = media();
+  // The system picker opens above the album screen. A cancel returns to it.
+  const openFallback = async (m: ReturnType<typeof media>) => {
     const { host } = makeHost({ albums: [{ id: 'trip', name: 'Trip', count: 2, bytes: 2 * MIB }] });
     mount({ media: m, albums: host });
     await screen.findByText('Nothing here yet');
@@ -423,7 +440,29 @@ describe('the Add sheet', () => {
     fireEvent.press(screen.getByTestId('pick-menu-photos'));
     fireEvent.press(await screen.findByTestId('album-fallback'));
     await waitFor(() => expect(m.pick).toHaveBeenCalledTimes(1));
-    expect(screen.queryByTestId('album-picker')).toBeNull();
+  };
+
+  it('Pick individual photos keeps the album screen when the system picker is cancelled', async () => {
+    const m = media();
+    await openFallback(m);
+    // `pick` resolved an empty list: a cancel.
+    await act(async () => {});
+    expect(screen.getByTestId('album-picker')).toBeTruthy();
+    expect(screen.getByTestId('album-card-trip')).toBeTruthy();
+  });
+
+  it('Pick individual photos closes the album screen when photos are picked', async () => {
+    const m = media();
+    m.pick.mockResolvedValueOnce([{ token: 'p1', name: 'a.jpg', size: 10 }]);
+    await openFallback(m);
+    await waitFor(() => expect(screen.queryByTestId('album-picker')).toBeNull());
+  });
+
+  it('Pick individual photos closes the album screen when the pick fails, so the error shows', async () => {
+    const m = media();
+    m.pick.mockRejectedValueOnce(new Error('E_PICK'));
+    await openFallback(m);
+    await waitFor(() => expect(screen.queryByTestId('album-picker')).toBeNull());
   });
 
   it('the Photos or Videos row opens the album picker when the host supplies albums', async () => {
