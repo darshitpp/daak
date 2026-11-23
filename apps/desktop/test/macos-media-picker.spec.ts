@@ -244,6 +244,27 @@ describe('the macOS PHPicker native source', () => {
     expect(resolve).not.toMatch(/daak-send/);
   });
 
+  // Task 8: a staged photo has the token `provider:<uuid>`, not a path. The
+  // shared UI calls makeThumbnail(token). Native decodes only a token that
+  // pickMedia gave out in this process.
+  it('makeThumbnail decodes only a token that pickMedia gave out', () => {
+    const body = objcMethod('makeThumbnail');
+    expect(body).toMatch(/DaakMediaTokenGiven\(/);
+    expect(body).toMatch(/DaakThumbRenderToken\(/);
+    expect(share).toMatch(/kMaxGivenTokens = 20000/);
+    // pickMedia records each token that it gives out.
+    expect(share).toMatch(/DaakMediaRememberTokens\(/);
+    // The cache name is the SHA-256 of "token" + NUL + token.
+    const at = share.indexOf('static NSString *DaakThumbTokenName(');
+    expect(at).toBeGreaterThan(-1);
+    const name = share.slice(at, share.indexOf('\n}\n', at));
+    expect(name).toMatch(/@"token%C%@", \(unichar\)0/);
+    expect(name).toMatch(/CC_SHA256\(/);
+    // The token path asks the provider for a file only after the given check.
+    const render = share.slice(share.indexOf('static void DaakThumbRenderToken('));
+    expect(render.indexOf('DaakMediaProvider(')).toBeLessThan(render.indexOf('loadFileRepresentationForTypeIdentifier'));
+  });
+
   // Pin: PHPicker runs out of process. The app needs no Photos entitlement
   // and no Photos usage text.
   it('adds no Photos entitlement and no Photos usage text', () => {

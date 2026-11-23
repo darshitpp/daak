@@ -360,6 +360,12 @@ static const long long kMediaMargin = 16LL * 1024 * 1024;
 // temporary file for each load, so a token stays good until the app quits.
 static NSMutableDictionary<NSString *, NSItemProvider *> *sMediaProviders;
 
+// The tokens that pickMedia gave out in this process, oldest first. The set is
+// bounded: the oldest token goes when the count passes the cap. makeThumbnail
+// decodes a token only when it is in this set.
+static const NSUInteger kMaxGivenTokens = 20000;
+static NSMutableOrderedSet<NSString *> *sGivenTokens;
+
 // `<caches>/daak-send`. Only pickMedia copies go here on macOS.
 static NSURL *DaakSendRoot(void) {
   NSURL *caches = [NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject;
@@ -454,6 +460,92 @@ static NSItemProvider *DaakMediaProvider(NSString *token) {
   }
 }
 
+// Records tokens that this module gave out. Drops the oldest above the cap.
+static void DaakMediaRememberTokens(NSArray<NSString *> *tokens) {
+  @synchronized(RNShare.class) {
+    if (sGivenTokens == nil) sGivenTokens = [NSMutableOrderedSet orderedSet];
+    [sGivenTokens addObjectsFromArray:tokens];
+    while (sGivenTokens.count > kMaxGivenTokens) [sGivenTokens removeObjectAtIndex:0];
+  }
+}
+
+static BOOL DaakMediaTokenGiven(NSString *token) {
+  @synchronized(RNShare.class) {
+    return [sGivenTokens containsObject:token];
+  }
+}
+
+// The cache name of a token: the SHA-256 of "token" + NUL + token.
+static NSString *DaakThumbTokenName(NSString *token) {
+  NSString *key = [NSString stringWithFormat:@"token%C%@", (unichar)0, token];
+  NSData *data = [key dataUsingEncoding:NSUTF8StringEncoding];
+  unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+  CC_SHA256(data.bytes, (CC_LONG)data.length, digest);
+  NSMutableString *hex = [NSMutableString stringWithCapacity:36];
+  for (int i = 0; i < 16; i++) [hex appendFormat:@"%02x", digest[i]];
+  [hex appendString:@".jpg"];
+  return hex;
+}
+
+// The thumbnail of a picked item that has no copy yet. The caller has checked
+// DaakMediaTokenGiven. The provider gives a temporary file that lives only
+// inside the handler, so the decode runs there. Calls `done` exactly once.
+static void DaakThumbRenderToken(NSString *token, DaakThumbJob *job, void (^done)(NSString *_Nullable)) {
+  NSFileManager *fm = NSFileManager.defaultManager;
+  NSURL *caches = [fm URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject;
+  NSURL *dir = [caches URLByAppendingPathComponent:@"thumbs" isDirectory:YES];
+  [fm createDirectoryAtURL:dir withIntermediateDirectories:YES attributes:nil error:nil];
+  NSURL *out = [dir URLByAppendingPathComponent:DaakThumbTokenName(token)];
+  NSDictionary *made = [fm attributesOfItemAtPath:out.path error:nil];
+  if (made != nil && made.fileSize > 0) {
+    [fm setAttributes:@{NSFileModificationDate : [NSDate date]} ofItemAtPath:out.path error:nil];
+    return done(out.absoluteString);
+  }
+  NSItemProvider *provider = DaakMediaProvider(token);
+  NSString *type = provider != nil ? DaakMediaType(provider) : nil;
+  if (type == nil) return done(nil);
+  [provider loadFileRepresentationForTypeIdentifier:type
+                                  completionHandler:^(NSURL *url, NSError *error) {
+                                    if (url == nil || error != nil) return done(nil);
+                                    NSFileHandle *handle = [NSFileHandle fileHandleForReadingFromURL:url error:nil];
+                                    NSData *header = [handle readDataUpToLength:12 error:nil];
+                                    [handle closeAndReturnError:nil];
+                                    DaakThumbKind kind = header != nil ? DaakThumbSniff(header) : DaakThumbNone;
+                                    NSNumber *bytes = nil;
+                                    [url getResourceValue:&bytes forKey:NSURLFileSizeKey error:nil];
+                                    if (kind == DaakThumbImage) {
+                                      if (bytes == nil || bytes.longLongValue > kThumbMaxImageBytes) return done(nil);
+                                      CGImageRef image = DaakThumbDecodeImage(url);
+                                      NSString *result = DaakThumbWrite(image, out);
+                                      if (image != NULL) CGImageRelease(image);
+                                      return done(result);
+                                    }
+                                    if (kind != DaakThumbVideo) return done(nil);
+                                    // The temporary file goes when this handler returns, so wait here.
+                                    NSDictionary *opts = @{AVURLAssetReferenceRestrictionsKey : @(AVAssetReferenceRestrictionForbidAll)};
+                                    AVAssetImageGenerator *generator =
+                                        [AVAssetImageGenerator assetImageGeneratorWithAsset:[AVURLAsset URLAssetWithURL:url options:opts]];
+                                    generator.appliesPreferredTrackTransform = YES;
+                                    generator.maximumSize = CGSizeMake(kThumbMaxSide, kThumbMaxSide);
+                                    __block BOOL late = NO;
+                                    dispatch_sync(DaakThumbTimerQueue(), ^{
+                                      late = job.settled;
+                                      if (!late) job.generator = generator;
+                                    });
+                                    if (late) return done(nil);
+                                    __block NSString *result = nil;
+                                    dispatch_semaphore_t finished = dispatch_semaphore_create(0);
+                                    [generator generateCGImagesAsynchronouslyForTimes:@[ [NSValue valueWithCMTime:kCMTimeZero] ]
+                                                                    completionHandler:^(CMTime requested, CGImageRef image, CMTime actual,
+                                                                                        AVAssetImageGeneratorResult status, NSError *failure) {
+                                                                      if (status == AVAssetImageGeneratorSucceeded) result = DaakThumbWrite(image, out);
+                                                                      dispatch_semaphore_signal(finished);
+                                                                    }];
+                                    dispatch_semaphore_wait(finished, dispatch_time(DISPATCH_TIME_NOW, (kThumbDeadlineSeconds + 1) * NSEC_PER_SEC));
+                                    done(result);
+                                  }];
+}
+
 // A full disk gives NO_SPACE with the size plus kMediaMargin, or 0 for an
 // unknown size. Any other error gives `other`. No message holds a name, a
 // token, or a path.
@@ -537,6 +629,7 @@ API_AVAILABLE(macos(13.0))
     if (sMediaProviders == nil) sMediaProviders = [NSMutableDictionary dictionary];
     [sMediaProviders addEntriesFromDictionary:found];
   }
+  DaakMediaRememberTokens(found.allKeys);
   NSData *data = [NSJSONSerialization dataWithJSONObject:items options:0 error:nil];
   NSString *json = data != nil ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
   if (json == nil) {
@@ -980,7 +1073,8 @@ RCT_EXPORT_METHOD(makeThumbnail : (NSString *)path resolve : (RCTPromiseResolveB
   });
   dispatch_async(DaakThumbQueue(), ^{
     @autoreleasepool {
-      DaakThumbRender(path, job, ^(NSString *_Nullable result) {
+      // A token that pickMedia gave out has no copy yet. Any other string is a path.
+      void (^finish)(NSString *_Nullable) = ^(NSString *_Nullable result) {
         __block BOOL first = NO;
         dispatch_sync(DaakThumbTimerQueue(), ^{
           first = !job.settled;
@@ -989,7 +1083,12 @@ RCT_EXPORT_METHOD(makeThumbnail : (NSString *)path resolve : (RCTPromiseResolveB
         if (first) resolve(result ?: (id)[NSNull null]);
         // The decode really ends here, so its slot goes back.
         dispatch_semaphore_signal(DaakThumbGate());
-      });
+      };
+      if (DaakMediaTokenGiven(path)) {
+        DaakThumbRenderToken(path, job, finish);
+      } else {
+        DaakThumbRender(path, job, finish);
+      }
     }
   });
 }
