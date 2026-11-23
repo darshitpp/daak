@@ -1643,6 +1643,8 @@ export function ThreadScreen({
             testID="add-popover"
             accessibilityRole="menu"
             focusable
+            // The popover takes focus for Escape. The system ring must not draw round it.
+            {...({ enableFocusRing: false } as object)}
             style={[pop.box, { left: popAt.left, bottom: popAt.bottom }]}
             onLayout={(e) => {
               const h = e.nativeEvent.layout.height;

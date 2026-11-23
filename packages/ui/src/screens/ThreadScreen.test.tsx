@@ -3138,6 +3138,8 @@ describe('ThreadScreen add popover', () => {
     expect(screen.queryByTestId('add-popover')).toBeNull();
     fireEvent.press(screen.getByTestId('pick-files'));
     const pop = screen.getByTestId('add-popover');
+    // The popover takes focus for Escape. The system ring must not draw round it.
+    expect(pop.props.enableFocusRing).toBe(false);
     expect(screen.queryByTestId('sheet-grab')).toBeNull();
     expect(screen.queryByRole('header', { name: 'Add' })).toBeNull();
     expect(within(pop).getByText('Photos or Videos')).toBeTruthy();
