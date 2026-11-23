@@ -341,6 +341,7 @@ class DaakShare: NSObject {
     mediaLock.lock()
     mediaProviders.merge(found) { _, new in new }
     mediaLock.unlock()
+    DaakThumb.noteTokens(items.compactMap { $0["token"] as? String })
     guard let data = try? JSONSerialization.data(withJSONObject: items) else { return nil }
     return String(data: data, encoding: .utf8)
   }
@@ -986,6 +987,7 @@ extension DaakShare {
         if iCloud { ref["iCloud"] = true }
         out.append(ref)
       }
+      DaakThumb.noteTokens(out.compactMap { $0["token"] as? String })
       resolve(Self.albumJSON(out))
     }
   }
@@ -1161,7 +1163,12 @@ extension DaakShare {
   @objc func makeThumbnail(_ path: String,
                            resolve: @escaping RCTPromiseResolveBlock,
                            reject: @escaping RCTPromiseRejectBlock) {
-    DaakThumb.make(path) { resolve($0 ?? NSNull()) }
+    let provider: (String) -> NSItemProvider? = { token in
+      self.mediaLock.lock()
+      defer { self.mediaLock.unlock() }
+      return self.mediaProviders[token]
+    }
+    DaakThumb.make(path, provider: provider) { resolve($0 ?? NSNull()) }
   }
 
   /// Deletes one thumbnail of a notification whose transfer is gone (Task 3).
@@ -1206,7 +1213,8 @@ enum DaakThumb {
 
   /// Calls `done` once: with the result, or with nil at the deadline. At the
   /// cap, it calls `done(nil)` at once and starts no decode.
-  static func make(_ path: String, done: @escaping (String?) -> Void) {
+  static func make(_ path: String, provider: @escaping (String) -> NSItemProvider? = { _ in nil },
+                   done: @escaping (String?) -> Void) {
     guard gate.wait(timeout: .now()) == .success else { return done(nil) }
     let job = Job()
     let finish: (String?) -> Void = { result in
@@ -1229,7 +1237,7 @@ enum DaakThumb {
       if first { done(nil) }
     }
     queue.async {
-      render(path, job: job) { result in
+      render(path, provider: provider, job: job) { result in
         finish(result)
         // The decode really ends here, so its slot goes back.
         gate.signal()
@@ -1238,11 +1246,17 @@ enum DaakThumb {
   }
 
   /// Calls `done` exactly once, when the decode really ends.
-  private static func render(_ path: String, job: Job, done: @escaping (String?) -> Void) {
+  private static func render(_ path: String, provider: (String) -> NSItemProvider?, job: Job,
+                             done: @escaping (String?) -> Void) {
     let fm = FileManager.default
     let dir = fm.urls(for: .cachesDirectory, in: .userDomainMask)[0]
       .appendingPathComponent("thumbs", isDirectory: true)
     try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+    // A token that this module gave out in this process. Any other token is
+    // a path and takes the path rules below.
+    if isGivenToken(path) {
+      return renderToken(path, provider: provider, dir: dir, job: job, done: done)
+    }
     // A copy under daak-send has a name from its path alone. The check is
     // lexical, so it runs before any file is read.
     let sendName = sendCopyName(path, sendRoot: sendRoot())
@@ -1275,6 +1289,101 @@ enum DaakThumb {
       done(write(image, to: out))
     case .video:
       decodePoster(file, job: job) { image in done(image.flatMap { write($0, to: out) }) }
+    }
+  }
+
+  /// The most tokens that the set keeps. The oldest token goes first.
+  static let maxGivenTokens = 20_000
+  private static let tokenLock = NSLock()
+  private static var givenSet = Set<String>()
+  private static var givenOrder: [String] = []
+
+  /// Records the tokens that pickMedia or albumRefs give to JavaScript.
+  static func noteTokens(_ tokens: [String]) {
+    tokenLock.lock()
+    defer { tokenLock.unlock() }
+    for token in tokens where givenSet.insert(token).inserted { givenOrder.append(token) }
+    let extra = givenOrder.count - maxGivenTokens
+    if extra > 0 {
+      for old in givenOrder.prefix(extra) { givenSet.remove(old) }
+      givenOrder.removeFirst(extra)
+    }
+  }
+
+  private static func isGivenToken(_ token: String) -> Bool {
+    tokenLock.lock()
+    defer { tokenLock.unlock() }
+    return givenSet.contains(token)
+  }
+
+  /// The cache name of a token thumbnail: 32 hex and `.jpg`.
+  static func tokenCacheName(_ token: String) -> String {
+    let digest = SHA256.hash(data: Data("token\u{0}\(token)".utf8))
+    return String(digest.map { String(format: "%02x", $0) }.joined().prefix(32)) + ".jpg"
+  }
+
+  /// The thumbnail of a token that this module gave out. A failure gives nil.
+  private static func renderToken(_ token: String, provider: (String) -> NSItemProvider?,
+                                  dir: URL, job: Job, done: @escaping (String?) -> Void) {
+    guard isGivenToken(token) else { return done(nil) }
+    let fm = FileManager.default
+    let out = dir.appendingPathComponent(tokenCacheName(token))
+    if let made = (try? fm.attributesOfItem(atPath: out.path))?[.size] as? NSNumber,
+       made.int64Value > 0 {
+      try? fm.setAttributes([.modificationDate: Date()], ofItemAtPath: out.path)
+      return done(out.absoluteString)
+    }
+    if let item = provider(token) {
+      renderProvider(item, out: out, job: job, done: done)
+    } else if token.hasPrefix("provider:") {
+      done(nil)  // A provider token cannot come back after a restart.
+    } else {
+      done(renderAsset(token, out: out))
+    }
+  }
+
+  /// A PHAsset token. This never uses the network and never asks for access.
+  private static func renderAsset(_ token: String, out: URL) -> String? {
+    let id = token.hasPrefix(DaakShare.liveVideoPrefix)
+      ? String(token.dropFirst(DaakShare.liveVideoPrefix.count)) : token
+    let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+    guard status == .authorized || status == .limited,
+          let asset = PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil).firstObject
+    else { return nil }
+    let options = PHImageRequestOptions()
+    options.isNetworkAccessAllowed = false
+    options.isSynchronous = true
+    options.deliveryMode = .highQualityFormat
+    options.resizeMode = .fast
+    var image: UIImage?
+    PHImageManager.default().requestImage(
+      for: asset, targetSize: CGSize(width: maxSide, height: maxSide),
+      contentMode: .aspectFit, options: options) { result, _ in image = result }
+    guard let cg = image?.cgImage else { return nil }
+    return write(cg, to: out)
+  }
+
+  /// A picker item of this process. The system temp copy of the file stays
+  /// there. This makes no copy in the app cache.
+  private static func renderProvider(_ item: NSItemProvider, out: URL, job: Job,
+                                     done: @escaping (String?) -> Void) {
+    guard let type = DaakShare.mediaType(item) else { return done(nil) }
+    let isVideo = UTType(type)?.conforms(to: .movie) ?? false
+    item.loadFileRepresentation(forTypeIdentifier: type) { url, error in
+      // The system deletes the temp file when this handler returns.
+      guard let url, error == nil else { return done(nil) }
+      if isVideo {
+        let wait = DispatchSemaphore(value: 0)
+        var result: String?
+        decodePoster(url, job: job) { image in
+          result = image.flatMap { write($0, to: out) }
+          wait.signal()
+        }
+        wait.wait()
+        done(result)
+      } else {
+        done(decodeImage(url).flatMap { write($0, to: out) })
+      }
     }
   }
 
