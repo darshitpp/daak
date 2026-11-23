@@ -90,5 +90,27 @@ object DaakAlbums {
   /** The token of one item: its MediaStore content URI. materialize copies from it. */
   fun token(id: Long, video: Boolean): String = (if (video) VIDEO_URI else IMAGES_URI) + "/" + id
 
+  /** The newest row of each bucket (largest `added`; a tie keeps the first). A row with no bucket id is left out. */
+  fun newestByBucket(rows: List<Row>): Map<String, Row> {
+    val best = LinkedHashMap<String, Row>()
+    for (row in rows) {
+      val id = row.bucketId ?: continue
+      val cur = best[id]
+      if (cur == null || row.added > cur.added) best[id] = row
+    }
+    return best
+  }
+
+  /**
+   * The cache file name of an album cover: 32 hex digits of SHA-256 over a
+   * `cover` tag, the bucket id, the type, and the item id, then `.jpg`. The
+   * tag keeps it apart from the names of ThumbPath.cacheName.
+   */
+  fun coverName(bucketId: String, itemId: Long, video: Boolean): String {
+    val digest = java.security.MessageDigest.getInstance("SHA-256")
+      .digest("cover\u0000$bucketId\u0000${if (video) "v" else "i"}\u0000$itemId".toByteArray(Charsets.UTF_8))
+    return digest.joinToString("") { "%02x".format(it) }.take(32) + ".jpg"
+  }
+
   fun validBucketId(id: String): Boolean = BUCKET_ID.matches(id)
 }

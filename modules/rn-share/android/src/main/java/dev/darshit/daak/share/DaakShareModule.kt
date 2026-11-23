@@ -61,6 +61,9 @@ class DaakShareModule(private val ctx: ReactApplicationContext) :
     // An open album permission request older than this is stale. A new
     // request replaces it (the activity can be recreated during the dialog).
     private const val ALBUM_REQUEST_MAX_AGE_MS = 60_000L
+    /** At most 4 album covers build at one time, and the list waits 4 s for them. */
+    private const val ALBUM_COVER_THREADS = 4
+    private const val ALBUM_COVER_BUDGET_MS = 4_000L
   }
 
   private var pickPromise: Promise? = null
@@ -497,14 +500,75 @@ class DaakShareModule(private val ctx: ReactApplicationContext) :
     thread(name = "daak-albums") {
       try {
         if (albumState() == "denied") return@thread promise.resolve("[]")
+        val rows = queryMedia(null)
+        val covers = albumCovers(DaakAlbums.newestByBucket(rows))
         val out = JSONArray()
-        for (a in DaakAlbums.group(queryMedia(null))) {
-          out.put(JSONObject().put("id", a.id).put("name", a.name).put("count", a.count).put("bytes", a.bytes))
+        for (a in DaakAlbums.group(rows)) {
+          val o = JSONObject().put("id", a.id).put("name", a.name).put("count", a.count).put("bytes", a.bytes)
+          covers[a.id]?.let { o.put("coverUri", it) }
+          out.put(o)
         }
         promise.resolve(out.toString())
       } catch (_: Throwable) {
         promise.reject("E_ALBUMS", "the albums could not be read")
       }
+    }
+  }
+
+  /**
+   * The cover file URI of each bucket, from its newest item. At most 4 covers
+   * build at one time, and the wait ends after ALBUM_COVER_BUDGET_MS. A bucket
+   * whose cover fails or is not ready has no entry. This never throws.
+   */
+  private fun albumCovers(newest: Map<String, DaakAlbums.Row>): Map<String, String> {
+    val result = java.util.concurrent.ConcurrentHashMap<String, String>()
+    val pool = java.util.concurrent.Executors.newFixedThreadPool(ALBUM_COVER_THREADS) { r ->
+      Thread(r, "daak-album-cover").apply { isDaemon = true }
+    }
+    try {
+      val tasks = newest.map { (bucket, row) ->
+        Callable { albumCover(bucket, row)?.let { result[bucket] = it } }
+      }
+      pool.invokeAll(tasks, ALBUM_COVER_BUDGET_MS, TimeUnit.MILLISECONDS)
+    } catch (_: Throwable) {
+    } finally {
+      pool.shutdownNow()
+    }
+    return HashMap(result)
+  }
+
+  /** One cover: a JPEG of the item in `<cacheDir>/thumbs`, as a `file://` URI, or null. */
+  private fun albumCover(bucket: String, row: DaakAlbums.Row): String? {
+    try {
+      val dir = File(ctx.cacheDir, "thumbs").apply { mkdirs() }
+      val out = File(dir, DaakAlbums.coverName(bucket, row.id, row.video))
+      if (out.isFile && out.length() > 0) {
+        out.setLastModified(System.currentTimeMillis())
+        return Uri.fromFile(out).toString()
+      }
+      val base = if (row.video) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+      val uri = android.content.ContentUris.withAppendedId(base, row.id)
+      val raw = if (Build.VERSION.SDK_INT >= 29) {
+        ctx.contentResolver.loadThumbnail(uri, android.util.Size(ThumbPath.MAX_SIDE, ThumbPath.MAX_SIDE), null)
+      } else {
+        // API 26 to 28 have no loadThumbnail. The legacy thumbnail API stands in.
+        @Suppress("DEPRECATION")
+        if (row.video) MediaStore.Video.Thumbnails.getThumbnail(ctx.contentResolver, row.id, MediaStore.Video.Thumbnails.MINI_KIND, null)
+        else MediaStore.Images.Thumbnails.getThumbnail(ctx.contentResolver, row.id, MediaStore.Images.Thumbnails.MINI_KIND, null)
+      } ?: return null
+      val bitmap = fit(raw)
+      val tmp = File(dir, "${out.name}.${UUID.randomUUID()}.tmp")
+      try {
+        val written = FileOutputStream(tmp).use { bitmap.compress(Bitmap.CompressFormat.JPEG, 70, it) }
+        if (!written || !tmp.renameTo(out)) return null
+      } finally {
+        tmp.delete()
+        bitmap.recycle()
+      }
+      ThumbPath.trim(dir, ThumbPath.THUMB_DIR_CAP_BYTES, out)
+      return Uri.fromFile(out).toString()
+    } catch (_: Throwable) {
+      return null
     }
   }
 

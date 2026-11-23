@@ -112,3 +112,51 @@ class AlbumAccessTest {
     assertEquals(false, DaakAlbums.validBucketId("1".repeat(30)))
   }
 }
+
+class AlbumCoverTest {
+  private fun row(id: Long, added: Long, bucket: String? = "b1", video: Boolean = false) =
+    DaakAlbums.Row(id, video, bucket, "Name", "n", 1, added)
+
+  @Test
+  fun `the cover row of a bucket is its newest item`() {
+    val rows = listOf(row(1, 10), row(2, 30, video = true), row(3, 20), row(4, 5, bucket = "b2"))
+    val newest = DaakAlbums.newestByBucket(rows)
+    assertEquals(2L, newest["b1"]!!.id)
+    assertEquals(true, newest["b1"]!!.video)
+    assertEquals(4L, newest["b2"]!!.id)
+  }
+
+  @Test
+  fun `a row with no bucket id has no cover and an empty list gives no cover`() {
+    assertEquals(0, DaakAlbums.newestByBucket(listOf(row(1, 1, bucket = null))).size)
+    assertEquals(0, DaakAlbums.newestByBucket(emptyList()).size)
+  }
+
+  @Test
+  fun `a tie keeps the first row`() {
+    val newest = DaakAlbums.newestByBucket(listOf(row(1, 10), row(2, 10)))
+    assertEquals(1L, newest["b1"]!!.id)
+  }
+
+  @Test
+  fun `the cover name is 32 hex digits and jpg and holds no bucket id`() {
+    val n = DaakAlbums.coverName("-123", 7, false)
+    assertEquals(true, Regex("[0-9a-f]{32}\\.jpg").matches(n))
+    assertEquals(false, n.contains("123"))
+  }
+
+  @Test
+  fun `the cover name depends on bucket, item, and type`() {
+    val a = DaakAlbums.coverName("1", 7, false)
+    assertEquals(a, DaakAlbums.coverName("1", 7, false))
+    assertEquals(false, a == DaakAlbums.coverName("2", 7, false))
+    assertEquals(false, a == DaakAlbums.coverName("1", 8, false))
+    assertEquals(false, a == DaakAlbums.coverName("1", 7, true))
+  }
+
+  @Test
+  fun `the cover name differs from the name of a path thumbnail`() {
+    val c = DaakAlbums.coverName("1", 7, false)
+    assertEquals(false, c == ThumbPath.cacheName("1", 7, 0))
+  }
+}
