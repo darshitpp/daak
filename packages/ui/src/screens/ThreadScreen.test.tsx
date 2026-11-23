@@ -2051,6 +2051,20 @@ describe('ThreadScreen add photos', () => {
     expect(makeThumbnail).not.toHaveBeenCalledWith('t-notes.txt');
   });
 
+  it('a tap on the name of a chip does not remove the file; the x does', async () => {
+    const h = host();
+    h.media.pick.mockResolvedValueOnce(refs('a.jpg'));
+    mount(fakeEngine([peer]), h);
+    await screen.findByText('Nothing here yet');
+    fireEvent.press(screen.getByTestId('pick-files'));
+    fireEvent.press(screen.getByTestId('pick-menu-photos'));
+    const chip = await screen.findByTestId('chip-media-t-a.jpg');
+    fireEvent.press(within(chip).getByText('a.jpg'));
+    expect(screen.getByTestId('chip-media-t-a.jpg')).toBeTruthy();
+    fireEvent.press(screen.getByTestId('remove-media-t-a.jpg'));
+    expect(screen.queryByTestId('chip-media-t-a.jpg')).toBeNull();
+  });
+
   it('a chip of 3 or fewer staged photos shows a thumbnail beside the name', async () => {
     const h = host();
     h.media.pick.mockResolvedValueOnce(refs('a.jpg', 'notes.txt'));
@@ -2059,12 +2073,12 @@ describe('ThreadScreen add photos', () => {
     await screen.findByText('Nothing here yet');
     fireEvent.press(screen.getByTestId('pick-files'));
     fireEvent.press(screen.getByTestId('pick-menu-photos'));
-    const chip = await screen.findByTestId('remove-media-t-a.jpg');
+    const chip = await screen.findByTestId('chip-media-t-a.jpg');
     expect(await within(chip).findByTestId('chip-thumb-image')).toBeTruthy();
     expect(makeThumbnail).toHaveBeenCalledWith('t-a.jpg');
     // A text file has no preview: a chip with the name only, and no decode.
     expect(makeThumbnail).not.toHaveBeenCalledWith('t-notes.txt');
-    expect(within(screen.getByTestId('remove-media-t-notes.txt')).queryByTestId('chip-thumb-image')).toBeNull();
+    expect(within(screen.getByTestId('chip-media-t-notes.txt')).queryByTestId('chip-thumb-image')).toBeNull();
   });
 
   it('a selection that fits is materialized one at a time and sent with one engine.send call', async () => {

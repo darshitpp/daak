@@ -1201,21 +1201,23 @@ export function ThreadScreen({
     );
   };
 
+  // The chip is a View. Only the x removes the file, as in the folder chip.
   const removeChip = (p: string) => folders[p] ? folderChip(p) : (
-    <Pressable
-      key={p}
-      onPress={() => remove(p)}
-      accessibilityRole="button"
-      accessibilityLabel={`Remove ${base(p)}`}
-      testID={`remove-${base(p)}`}
-      style={({ pressed }) => [ui.chip, pressed ? ui.pressed : null]}
-    >
+    <View key={p} style={ui.chip} testID={`chip-${base(p)}`}>
       <ChipThumb item={loose.items[files.filter((f) => !folders[f]).indexOf(p)]} thumb={thumb} />
       <Text style={ui.chipLabel} numberOfLines={1}>
         {base(p)}
       </Text>
-      <Text style={ui.chipLabelOn}>×</Text>
-    </Pressable>
+      <Pressable
+        onPress={() => remove(p)}
+        accessibilityRole="button"
+        accessibilityLabel={`Remove ${base(p)}`}
+        testID={`remove-${base(p)}`}
+        hitSlop={8}
+      >
+        <Text style={ui.chipLabelOn}>×</Text>
+      </Pressable>
+    </View>
   );
 
   const active = summaries.filter((s) => s.direction === 'out' && s.state === 'active');
@@ -1575,19 +1577,20 @@ export function ThreadScreen({
                 files.map((p) => removeChip(p))
               )}
               {folded ? null : mediaRefs.map((r, i) => (
-                <Pressable
-                  key={r.token}
-                  onPress={() => removeMedia(r)}
-                  disabled={sending}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Remove ${r.name}`}
-                  testID={`remove-media-${r.token}`}
-                  style={({ pressed }) => [ui.chip, pressed ? ui.pressed : null]}
-                >
+                <View key={r.token} style={ui.chip} testID={`chip-media-${r.token}`}>
                   <ChipThumb item={loose.items[files.filter((f) => !folders[f]).length + i]} thumb={thumb} />
                   <Text style={ui.chipLabel} numberOfLines={1}>{r.name}</Text>
-                  <Text style={ui.chipLabelOn}>×</Text>
-                </Pressable>
+                  <Pressable
+                    onPress={() => removeMedia(r)}
+                    disabled={sending}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Remove ${r.name}`}
+                    testID={`remove-media-${r.token}`}
+                    hitSlop={8}
+                  >
+                    <Text style={ui.chipLabelOn}>×</Text>
+                  </Pressable>
+                </View>
               ))}
               {preparing ? (
                 <View style={ui.chip} testID="prepare-chip">
