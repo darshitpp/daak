@@ -859,6 +859,19 @@ export function ThreadScreen({
     setPickError(null);
     setAlbumsOpen(true);
   };
+  // A photo chip gives back its photos. A photo that the staged album holds too
+  // stays held: the album owns it from now on and gives it back with the album.
+  const releasePhotos = (tokens: string[]) => {
+    const cur = stagedAlbumRef.current;
+    const inAlbum = new Set(cur?.refs.map((r) => r.token));
+    const moved = tokens.filter((t) => inAlbum.has(t) && !cur?.owned.includes(t));
+    if (cur && moved.length > 0) {
+      const next = { ...cur, owned: [...cur.owned, ...moved] };
+      stagedAlbumRef.current = next;
+      setStagedAlbum(next);
+    }
+    release(tokens.filter((t) => !inAlbum.has(t)));
+  };
   const removeAlbum = () => {
     const cur = stagedAlbumRef.current;
     if (!cur) return;
@@ -990,8 +1003,6 @@ export function ThreadScreen({
     const albumTokens = sentAlbum === null ? [] : [...sentAlbum.owned, ...shared];
     // True when startLarge took the album. Then the driver owns it.
     let albumHandedOff = false;
-    // True when a photo send removed the photo chips.
-    let photosSent = false;
     // The copies of the picked photos. One send reads them with the plain files.
     const made: string[] = [];
     const dropMade = () => made.forEach(discard);
@@ -1062,8 +1073,7 @@ export function ThreadScreen({
           if (!large) {
             setMediaRefs((cur) => cur.filter((r) => !sentTokens.has(r.token)));
             // The engine has its own copies now. The sources are not needed.
-            photosSent = true;
-            release([...sentTokens].filter((t) => !shared.includes(t)));
+            releasePhotos([...sentTokens]);
           }
           setSizes({});
           setFolders({});
@@ -1089,20 +1099,13 @@ export function ThreadScreen({
           try {
             await media.startLarge(peerDeviceId, sentAlbum.refs, { album: true });
           } catch (e) {
-            if (alive.current) {
-              setPickError(largeSendError(e));
-              // The photo chips are gone. The album holds the shared photos now.
-              if (photosSent && shared.length > 0 && stagedAlbumRef.current === sentAlbum) {
-                const next = { ...sentAlbum, owned: albumTokens };
-                stagedAlbumRef.current = next;
-                setStagedAlbum(next);
-              }
-            }
+            if (alive.current) setPickError(largeSendError(e));
             return;
           }
           albumHandedOff = true;
-          if (stagedAlbumRef.current === sentAlbum) stagedAlbumRef.current = null;
-          setStagedAlbum((c) => (c === sentAlbum ? null : c));
+          // Release may have copied the album object, so compare the refs.
+          if (stagedAlbumRef.current?.refs === sentAlbum.refs) stagedAlbumRef.current = null;
+          setStagedAlbum((c) => (c?.refs === sentAlbum.refs ? null : c));
           release(albumTokens);
         }
         say(waiting ? `Will send when ${name} is back` : `Sent to ${name}`);
@@ -1262,7 +1265,7 @@ export function ThreadScreen({
   // A photo leaves the staging and gives back its access.
   const removeMedia = (r: MediaRef) => {
     setMediaRefs((cur) => cur.filter((x) => x.token !== r.token));
-    release([r.token]);
+    releasePhotos([r.token]);
   };
 
   // Remove in the foot of the loose list: every loose file and photo goes.
@@ -1271,7 +1274,7 @@ export function ThreadScreen({
     files.filter((p) => !folders[p]).forEach(remove);
     const tokens = mediaRefs.map((r) => r.token);
     setMediaRefs([]);
-    release(tokens);
+    releasePhotos(tokens);
   };
 
   // The Remove button of one loose row in the review sheet.

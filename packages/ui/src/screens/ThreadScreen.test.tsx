@@ -2671,6 +2671,54 @@ describe('ThreadScreen staged album', () => {
     expect(h.media.release).not.toHaveBeenCalled();
   });
 
+  it('removing the photo chip of a photo that the album holds keeps its access, and Send starts the album', async () => {
+    const h = host();
+    await stageAlbumOnly(h, fakeEngine([peer]), true);
+    fireEvent.press(screen.getByTestId('remove-media-t-a.jpg'));
+    expect(h.media.release).not.toHaveBeenCalledWith(expect.arrayContaining(['t-a.jpg']));
+    fireEvent.press(screen.getByTestId('send'));
+    await waitFor(() => expect(h.media.startLarge).toHaveBeenCalledTimes(1));
+    expect(h.media.release.mock.invocationCallOrder.length === 0
+      || h.media.release.mock.invocationCallOrder[0] > h.media.startLarge.mock.invocationCallOrder[0]).toBe(true);
+    await waitFor(() => expect(screen.queryByTestId('chip-album')).toBeNull());
+    const all = h.media.release.mock.calls.flatMap((c) => c[0]);
+    expect(all.filter((t) => t === 't-a.jpg')).toHaveLength(1);
+  });
+
+  it('a failed note send after the photo send leaves the shared photo to the album', async () => {
+    const h = host();
+    const { engine } = await stageAlbumOnly(h, fakeEngine([peer]), true);
+    jest.spyOn(engine, 'send')
+      .mockResolvedValueOnce({ transferId: 'f1', queued: false })
+      .mockRejectedValueOnce(new Error('refused'));
+    fireEvent.changeText(screen.getByPlaceholderText('Or type a note'), 'hello');
+    fireEvent.press(screen.getByTestId('send'));
+    expect(await screen.findByText('That send did not go through')).toBeTruthy();
+    expect(h.media.startLarge).not.toHaveBeenCalled();
+    expect(h.media.release.mock.calls.flatMap((c) => c[0])).not.toContain('t-a.jpg');
+    fireEvent.press(screen.getByTestId('remove-album'));
+    const all = h.media.release.mock.calls.flatMap((c) => c[0]);
+    expect(all.filter((t) => t === 't-a.jpg')).toHaveLength(1);
+    expect(all.filter((t) => t === 't-b.jpg')).toHaveLength(1);
+  });
+
+  it('Remove in the loose list does not release a photo that the album holds', async () => {
+    const h = { ...host(), initialFiles: ['/Users/d/x.pdf', '/Users/d/y.pdf', '/Users/d/z.pdf'] };
+    mount(fakeEngine([peer]), h);
+    await screen.findByText('x.pdf');
+    fireEvent.press(screen.getByTestId('pick-files'));
+    fireEvent.press(screen.getByTestId('pick-menu-photos'));
+    fireEvent.press(await screen.findByTestId('album-fallback'));
+    await screen.findByTestId('files-review');
+    await openPicker();
+    await pickAlbum();
+    await screen.findByTestId('chip-album');
+    fireEvent.press(screen.getByTestId('files-review'));
+    fireEvent.press(screen.getByTestId('files-review-remove'));
+    expect(h.media.release.mock.calls.flatMap((c) => c[0])).not.toContain('t-a.jpg');
+    expect(screen.getByTestId('chip-album')).toBeTruthy();
+  });
+
   it('a tap on the album chip opens the review sheet that lists the album items', async () => {
     const h = host();
     const makeThumbnail = jest.fn(async () => null);
