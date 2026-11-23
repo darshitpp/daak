@@ -74,6 +74,7 @@ export function visibleKeys(boxes: Map<string, { y: number; h: number }>, top: n
 const uriOf = (p: string) => (p.startsWith('/') ? `file://${p}` : p);
 
 const styles = StyleSheet.create({
+  chipBox: { width: 24, height: 24, borderRadius: 6, overflow: 'hidden', backgroundColor: colors.border },
   box: { width: 56, height: 56, borderRadius: 10, overflow: 'hidden', alignItems: 'center', justifyContent: 'center', backgroundColor: colors.border },
   big: { width: '100%', aspectRatio: 1, borderRadius: 12, overflow: 'hidden', alignItems: 'center', justifyContent: 'center', backgroundColor: colors.border },
   img: { width: '100%', height: '100%' },
@@ -132,5 +133,27 @@ export function Preview({ item, visible, thumb }: { item: ThreadItem; visible: b
         </Sheet>
       ) : null}
     </>
+  );
+}
+
+/**
+ * A small thumbnail for a composer chip. It has no tap, because the chip
+ * itself removes the file. It shows nothing when the item has no preview
+ * (a text file) or the decode fails, so the chip keeps only its name.
+ */
+export function ChipThumb({ item, thumb }: { item: ThreadItem | undefined; thumb?: ThumbFor }) {
+  const path = item === undefined ? null : previewPath(item);
+  const [got, setGot] = useState<{ path: string; uri: string | null } | null>(null);
+  useEffect(() => {
+    if (item === undefined || thumb === undefined || path === null) return undefined;
+    let live = true;
+    void thumb(path, item.size).then((uri) => { if (live) setGot({ path, uri }); });
+    return () => { live = false; };
+  }, [thumb, path, item?.size]);
+  if (got === null || path === null || got.path !== path || got.uri === null) return null;
+  return (
+    <View style={styles.chipBox}>
+      <Image testID="chip-thumb-image" source={{ uri: uriOf(got.uri) }} style={styles.img} resizeMode="cover" />
+    </View>
   );
 }

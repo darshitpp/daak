@@ -21,7 +21,7 @@ import { FolderBubble, PillBubble } from '../components/FolderBubble';
 import { FileTree, reviewHeights } from '../components/FileTree';
 import { ChevronRightIcon, FileIcon, FolderIcon, PhotoIcon } from '../components/icons';
 import { FolderSheet } from '../components/FolderSheet';
-import { memoThumbs, visibleKeys } from '../components/Preview';
+import { ChipThumb, memoThumbs, visibleKeys } from '../components/Preview';
 import { Sheet } from '../components/Sheet';
 import { focusNative } from '../components/focusNative';
 import { AlbumPicker, type AlbumHost } from './AlbumPicker';
@@ -1210,6 +1210,7 @@ export function ThreadScreen({
       testID={`remove-${base(p)}`}
       style={({ pressed }) => [ui.chip, pressed ? ui.pressed : null]}
     >
+      <ChipThumb item={loose.items[files.filter((f) => !folders[f]).indexOf(p)]} thumb={thumb} />
       <Text style={ui.chipLabel} numberOfLines={1}>
         {base(p)}
       </Text>
@@ -1573,7 +1574,7 @@ export function ThreadScreen({
               ) : (
                 files.map((p) => removeChip(p))
               )}
-              {folded ? null : mediaRefs.map((r) => (
+              {folded ? null : mediaRefs.map((r, i) => (
                 <Pressable
                   key={r.token}
                   onPress={() => removeMedia(r)}
@@ -1583,6 +1584,7 @@ export function ThreadScreen({
                   testID={`remove-media-${r.token}`}
                   style={({ pressed }) => [ui.chip, pressed ? ui.pressed : null]}
                 >
+                  <ChipThumb item={loose.items[files.filter((f) => !folders[f]).length + i]} thumb={thumb} />
                   <Text style={ui.chipLabel} numberOfLines={1}>{r.name}</Text>
                   <Text style={ui.chipLabelOn}>×</Text>
                 </Pressable>
