@@ -689,7 +689,7 @@ export function ThreadScreen({
 
   // The loose files and the photos and videos: every staged item that is not a folder.
   // The review sheet lists them as minimal sent items in the folder tree, so the list is virtual.
-  // `owners[i]` is the path or the photo of item i. A photo has no path, so it shows the extension tile.
+  // `owners[i]` is the path or the photo of item i. A photo has no path, so its preview asks the host with the token.
   const loose = useMemo(() => {
     const paths = files.filter((p) => !folders[p]);
     const flat = (name: string) => name.replace(/\//g, '_');
@@ -705,7 +705,8 @@ export function ThreadScreen({
         itemIndex: paths.length + i,
         size: mediaRefs[i].size,
         destPath: null,
-        sourcePath: null,
+        // The token is the preview key: the host decodes a token that it gave out. No path exists yet.
+        sourcePath: mediaRefs[i].token,
         // The token keeps two photos of one name apart.
         group: { name: '', rel: flat(`${mediaRefs[i].name}:${mediaRefs[i].token}`), files: 0, bytes: 0 },
       })),

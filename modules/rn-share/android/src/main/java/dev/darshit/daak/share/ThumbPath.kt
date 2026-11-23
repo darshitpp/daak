@@ -49,6 +49,16 @@ object ThumbPath {
     return digest.joinToString("") { "%02x".format(it) }.take(32) + ".jpg"
   }
 
+  /**
+   * The cache file name of a picker token: 32 hex digits of SHA-256 over
+   * "token", a NUL, and the token. The name never holds the token or a file name.
+   */
+  fun tokenCacheName(token: String): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+        .digest("token\u0000$token".toByteArray(Charsets.UTF_8))
+    return digest.joinToString("") { "%02x".format(it) }.take(32) + ".jpg"
+  }
+
   /** `<caches>/thumbs` holds at most this many bytes after each write. */
   const val THUMB_DIR_CAP_BYTES = 10L * 1024 * 1024
 
@@ -150,4 +160,27 @@ class DecodeGate(private val cap: Int) {
   fun leave() {
     if (running > 0) running -= 1
   }
+}
+
+/**
+ * The tokens that this module gave out in this process. makeThumbnail decodes
+ * a token only when it is here. The set holds at most `cap` tokens and drops
+ * the oldest first.
+ */
+class GivenTokens(private val cap: Int) {
+  private val tokens = object : LinkedHashMap<String, Unit>() {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Unit>?): Boolean = size > cap
+  }
+
+  @Synchronized
+  fun add(token: String) {
+    tokens.remove(token)
+    tokens[token] = Unit
+  }
+
+  @Synchronized
+  fun contains(token: String): Boolean = tokens.containsKey(token)
+
+  val size: Int
+    @Synchronized get() = tokens.size
 }

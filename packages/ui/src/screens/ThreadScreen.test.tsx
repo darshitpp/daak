@@ -2029,6 +2029,28 @@ describe('ThreadScreen add photos', () => {
     expect(screen.queryByText('a.jpg')).toBeNull();
   });
 
+  it('the review list asks for the thumbnail of a staged photo with its token', async () => {
+    const h = host();
+    h.media.pick.mockResolvedValueOnce(refs('a.jpg', 'b.mov', 'c.png', 'd.jpg', 'notes.txt'));
+    const makeThumbnail = jest.fn(async () => null);
+    mount(fakeEngine([peer]), { ...h, makeThumbnail });
+    await screen.findByText('Nothing here yet');
+    fireEvent.press(screen.getByTestId('pick-files'));
+    fireEvent.press(screen.getByTestId('pick-menu-photos'));
+    fireEvent.press(await screen.findByTestId('files-review'));
+    const list = await screen.findByTestId('file-tree');
+    const rows = list.props.data as { key: string }[];
+    await act(async () => {
+      list.props.onViewableItemsChanged({
+        viewableItems: rows.map((r, index) => ({ item: r, key: r.key, index, isViewable: true })), changed: [],
+      });
+    });
+    expect(makeThumbnail).toHaveBeenCalledWith('t-a.jpg');
+    expect(makeThumbnail).toHaveBeenCalledWith('t-b.mov');
+    // A text file has no preview kind: no decode.
+    expect(makeThumbnail).not.toHaveBeenCalledWith('t-notes.txt');
+  });
+
   it('a selection that fits is materialized one at a time and sent with one engine.send call', async () => {
     const h = host();
     const order: string[] = [];

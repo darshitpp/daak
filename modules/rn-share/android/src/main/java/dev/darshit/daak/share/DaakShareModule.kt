@@ -318,8 +318,16 @@ class DaakShareModule(private val ctx: ReactApplicationContext) :
    */
   override fun discardThumbnail(path: String, promise: Promise) = promise.resolve(null)
 
+  /** The tokens that pickMedia and albumRefs gave out. Only these decode as a token. */
+  private val givenTokens = GivenTokens(20_000)
+
   private fun thumbnail(path: String): String? {
     try {
+      // A token that this module gave out is a content URI. Any other string
+      // goes to the path rules below.
+      if (givenTokens.contains(path)) {
+        return tokenThumbnail(path, File(ctx.cacheDir, "thumbs").apply { mkdirs() })
+      }
       // The receive store (its `staging` dir is below it) and the picked copies.
       val sendRoot = File(ctx.cacheDir, "daak-send")
       val roots = listOf(File(ctx.filesDir, "daak/downloads"), sendRoot)
@@ -362,6 +370,79 @@ class DaakShareModule(private val ctx: ReactApplicationContext) :
     } catch (_: Throwable) {
       // OutOfMemoryError too: a failed decode shows the tile and never stops the app.
       return null
+    }
+  }
+
+  /**
+   * The thumbnail of a picker token, as a `file://` URI, or null. The caller
+   * checked that this module gave the token out. The decode is small: no
+   * full-size bitmap is made.
+   */
+  private fun tokenThumbnail(token: String, dir: File): String? {
+    try {
+      val out = File(dir, ThumbPath.tokenCacheName(token))
+      if (out.isFile && out.length() > 0) {
+        out.setLastModified(System.currentTimeMillis())
+        return Uri.fromFile(out).toString()
+      }
+      val uri = Uri.parse(token)
+      val mime = ctx.contentResolver.getType(uri) ?: ""
+      val bitmap = (if (mime.startsWith("video/")) tokenPoster(uri) else tokenImage(uri)) ?: return null
+      val tmp = File(dir, "${out.name}.${UUID.randomUUID()}.tmp")
+      try {
+        val written = FileOutputStream(tmp).use { bitmap.compress(Bitmap.CompressFormat.JPEG, 70, it) }
+        if (!written || !tmp.renameTo(out)) return null
+      } finally {
+        tmp.delete()
+        bitmap.recycle()
+      }
+      ThumbPath.trim(dir, ThumbPath.THUMB_DIR_CAP_BYTES, out)
+      return Uri.fromFile(out).toString()
+    } catch (_: Throwable) {
+      return null
+    }
+  }
+
+  /** An image token: the system thumbnail on API 29 and later, else a sampled stream decode. */
+  private fun tokenImage(uri: Uri): Bitmap? {
+    if (Build.VERSION.SDK_INT >= 29) {
+      try {
+        val bmp = ctx.contentResolver.loadThumbnail(uri, android.util.Size(ThumbPath.MAX_SIDE, ThumbPath.MAX_SIDE), null)
+        return fit(bmp)
+      } catch (_: Throwable) {
+        // Fall through to the stream decode.
+      }
+    }
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+    if (ThumbPath.tooLarge(bounds.outWidth, bounds.outHeight)) return null
+    val opts = BitmapFactory.Options().apply {
+      inSampleSize = ThumbPath.sampleSize(bounds.outWidth, bounds.outHeight)
+    }
+    val decoded = ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) } ?: return null
+    val degrees = try {
+      ctx.contentResolver.openInputStream(uri)?.use { exifDegrees(it) } ?: 0
+    } catch (_: Throwable) { 0 }
+    return orient(fit(decoded), degrees)
+  }
+
+  /** A video token: the poster frame, scaled. */
+  private fun tokenPoster(uri: Uri): Bitmap? {
+    val retriever = MediaMetadataRetriever()
+    try {
+      retriever.setDataSource(ctx, uri)
+      val w = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+      val h = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+      if (ThumbPath.tooLarge(w, h)) return null
+      val frame = if (Build.VERSION.SDK_INT >= 27) {
+        retriever.getScaledFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+            ThumbPath.MAX_SIDE, ThumbPath.MAX_SIDE)
+      } else {
+        retriever.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+      } ?: return null
+      return fit(frame)
+    } finally {
+      retriever.release()
     }
   }
 
@@ -425,7 +506,19 @@ class DaakShareModule(private val ctx: ReactApplicationContext) :
 
   /** The EXIF rotation of a photo. A file with no EXIF gives 0. */
   private fun exifDegrees(file: File): Int = try {
-    when (ExifInterface(file.path).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+    exifDegrees(ExifInterface(file.path))
+  } catch (_: Throwable) {
+    0
+  }
+
+  private fun exifDegrees(input: java.io.InputStream): Int = try {
+    exifDegrees(ExifInterface(input))
+  } catch (_: Throwable) {
+    0
+  }
+
+  private fun exifDegrees(exif: ExifInterface): Int = try {
+    when (exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
       ExifInterface.ORIENTATION_ROTATE_90 -> 90
       ExifInterface.ORIENTATION_ROTATE_180 -> 180
       ExifInterface.ORIENTATION_ROTATE_270 -> 270
@@ -583,6 +676,7 @@ class DaakShareModule(private val ctx: ReactApplicationContext) :
         if (!DaakAlbums.validBucketId(albumId) || albumState() == "denied") return@thread promise.resolve("[]")
         val out = JSONArray()
         for (r in DaakAlbums.refs(queryMedia(albumId))) {
+          givenTokens.add(r.token)
           out.put(JSONObject().put("token", r.token).put("name", r.name).put("size", r.size ?: JSONObject.NULL))
         }
         promise.resolve(out.toString())
@@ -789,6 +883,7 @@ class DaakShareModule(private val ctx: ReactApplicationContext) :
       } catch (_: Throwable) {
         // Some providers give no persistable grant. The pick still works now.
       }
+      givenTokens.add(uri.toString())
       val (name, size) = queryNameAndSize(uri)
       out.put(JSONObject()
         .put("token", uri.toString())
