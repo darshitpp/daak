@@ -8,7 +8,6 @@
   <a href="https://github.com/darshitpp/daak/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/darshitpp/daak/actions/workflows/ci.yml/badge.svg"></a>
   -->
   <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
-  <a href="https://ko-fi.com/darshitpp"><img alt="Support Daak on Ko-fi" src="https://img.shields.io/badge/Ko--fi-Support%20Daak-ff5e5b?logo=ko-fi&logoColor=white"></a>
 </p>
 
 <p align="center">
@@ -18,6 +17,10 @@
 <p align="center">
   <a href="https://f-droid.org/packages/dev.darshit.daak/"><img alt="Get it on F-Droid" src="docs/assets/fdroid-badge.png" height="80"></a>
   <a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22dev.darshit.daak%22%2C%22url%22%3A%22https%3A%2F%2Fgithub.com%2Fdarshitpp%2Fdaak%22%2C%22author%22%3A%22darshitpp%22%2C%22name%22%3A%22Daak%22%7D"><img alt="Get it on Obtainium" src="docs/assets/obtainium-badge.png" height="80"></a>
+</p>
+
+<p align="center">
+  <a href="https://ko-fi.com/darshitpp"><img alt="Buy me a coffee at ko-fi.com" src="https://storage.ko-fi.com/cdn/kofi3.png?v=6" height="60"></a>
 </p>
 
 Daak (डाक, "post") moves photos, files, and text between your own
