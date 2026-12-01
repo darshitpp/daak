@@ -1,0 +1,1 @@
+This release adds previews and albums. A photo or a video shows a thumbnail. You can add a whole album as one chip and review it before you send. A send keeps trying for 30 minutes when a device is away. A received file with a name that exists gets the name name-1.ext.
