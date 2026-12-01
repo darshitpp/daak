@@ -585,7 +585,9 @@
 				CLANG_ENABLE_MODULES = YES;
 				CODE_SIGN_ENTITLEMENTS = "Daak-macOS/Daak.entitlements";
 				CURRENT_PROJECT_VERSION = 7;
+				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_TEAM = J6NNRLDUG4;
+				ENABLE_TESTABILITY = NO;
 				HEADER_SEARCH_PATHS = (
 					"$(inherited)",
 					"$(SRCROOT)/build/generated/ffi/Headers",
@@ -614,8 +616,6 @@
 				SWIFT_OBJC_BRIDGING_HEADER = "Daak-macOS/Daak-Bridging-Header.h";
 				SWIFT_OPTIMIZATION_LEVEL = "-O";
 				SWIFT_VERSION = 5.0;
-				DEAD_CODE_STRIPPING = YES;
-				ENABLE_TESTABILITY = NO;
 			};
 			name = Release;
 		};
