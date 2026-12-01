@@ -8,6 +8,7 @@
   <a href="https://github.com/darshitpp/daak/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/darshitpp/daak/actions/workflows/ci.yml/badge.svg"></a>
   -->
   <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
+  <a href="https://ko-fi.com/darshitpp"><img alt="Support Daak on Ko-fi" src="https://img.shields.io/badge/Ko--fi-Support%20Daak-ff5e5b?logo=ko-fi&logoColor=white"></a>
 </p>
 
 <p align="center">
