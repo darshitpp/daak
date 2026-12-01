@@ -34,6 +34,7 @@ async fn start_removes_orphan_staging_and_keeps_a_live_rows_files() {
         state: "pending".into(),
         created_at: 0,
         updated_at: 0,
+        first_dial_at: None,
     })
     .unwrap();
 

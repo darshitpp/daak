@@ -168,6 +168,13 @@ final class DaakNotify: RCTEventEmitter {
       // userInfo must be property-list shaped, so the JSON travels as a String
       // and is handed back to JS unchanged.
       content.userInfo = ["payload": payloadJson]
+      // Task 3: the thumbnail for the content extension. The app target
+      // (NotificationThumbStore) observes this name and copies the file to
+      // the App Group. It runs on this thread, before the request is added.
+      if let thumb = DaakNotify.thumbnailPath(payloadJson) {
+        NotificationCenter.default.post(
+          name: DaakNotify.notificationThumb, object: nil, userInfo: ["id": id, "path": thumb])
+      }
       let request = UNNotificationRequest(identifier: id, content: content, trigger: nil)
       center.add(request) { error in
         if let error { reject("E_NOTIFY", error.localizedDescription, error) }
@@ -194,6 +201,13 @@ final class DaakNotify: RCTEventEmitter {
       return
     }
     resolve(json)
+  }
+
+  /// True when the build has the App Group. A free-team build has none, so
+  /// the JS host skips the notification thumbnail decode there.
+  @objc func hasAppGroup(_ resolve: @escaping RCTPromiseResolveBlock,
+                         reject: @escaping RCTPromiseRejectBlock) {
+    resolve(DaakNotifyActionFile.containerURL() != nil)
   }
 
   @objc func cancel(_ id: String,
@@ -244,6 +258,19 @@ final class DaakNotify: RCTEventEmitter {
     return json
   }
 
+  /// The same string is in apps/mobile/ios/Daak/NotificationThumbStore.swift.
+  private static let notificationThumb = Notification.Name("dev.darshit.daak.notificationThumb")
+
+  /// The `thumbnailPath` string of the payload JSON, or nil. The store checks
+  /// the path again.
+  private static func thumbnailPath(_ json: String) -> String? {
+    guard let data = json.data(using: .utf8),
+          let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+          let path = object["thumbnailPath"] as? String, !path.isEmpty
+    else { return nil }
+    return path
+  }
+
   private static func parse(_ json: String) -> [String: String]? {
     guard let data = json.data(using: .utf8),
           let body = try? JSONSerialization.jsonObject(with: data) as? [String: String]
@@ -274,10 +301,13 @@ enum DaakNotifyActionFile {
   private static let appGroup = "group.dev.darshit.daak"
   private static let relativePath = "notify/pending-action.json"
 
+  /// The App Group container, or nil when the build has no App Group.
+  static func containerURL() -> URL? {
+    FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroup)
+  }
+
   static func peek() -> String {
-    let fm = FileManager.default
-    guard let container = fm.containerURL(forSecurityApplicationGroupIdentifier: appGroup)
-    else { return "" }
+    guard let container = containerURL() else { return "" }
     let final = container.appendingPathComponent(relativePath)
     guard let data = try? Data(contentsOf: final),
           let json = String(data: data, encoding: .utf8), !json.isEmpty
@@ -286,9 +316,7 @@ enum DaakNotifyActionFile {
   }
 
   static func clear() {
-    let fm = FileManager.default
-    guard let container = fm.containerURL(forSecurityApplicationGroupIdentifier: appGroup)
-    else { return }
-    try? fm.removeItem(at: container.appendingPathComponent(relativePath))
+    guard let container = containerURL() else { return }
+    try? FileManager.default.removeItem(at: container.appendingPathComponent(relativePath))
   }
 }

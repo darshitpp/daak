@@ -17,6 +17,12 @@ import kotlinx.coroutines.withContext
  */
 object DaakWake {
   @Volatile var wake: (() -> Unit)? = null
+
+  /**
+   * The engine cancel of one transfer id. The Daak module sets it with `wake`
+   * and clears it on shutdown. DaakCancelReceiver calls it with no JavaScript.
+   */
+  @Volatile var cancel: ((String) -> Unit)? = null
 }
 
 /**
@@ -47,7 +53,7 @@ class DaakDrainWorker(context: Context, params: WorkerParameters) :
           // live engine in this process.
           DaakWake.wake?.invoke()
           if (isTransferActive()) {
-            DaakSyncService.start(applicationContext, "Sending with Daak")
+            DaakSyncService.start(applicationContext, NotifyTitle.DEFAULT)
           }
         } catch (t: Throwable) {
           Log.w("DaakDrainWorker", "background wake failed", t)

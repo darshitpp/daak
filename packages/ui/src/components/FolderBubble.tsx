@@ -1,10 +1,61 @@
 import React from 'react';
-import { Pressable, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { ui } from '../theme';
 import { humanBytes } from '../screens/quarantine-facts';
-import { folderStateWord, folderSub, type FolderRow } from '../screens/thread-groups';
+import { folderStateWord, folderSub, plural, type FolderRow, type PillRow } from '../screens/thread-groups';
 import type { ThreadItem } from '@daak/core';
 import { BubbleFill, Quick, fillStyles, whenLabel } from './Bubble';
+
+/** The bubble frame that a folder and a pill share. */
+const styles = StyleSheet.create({
+  titleLine: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  titleText: { flexShrink: 1 },
+});
+
+function GroupBubble({ testID, out, warn, fill, title, chevron, sub, shown, when, label, onPress, expanded, children }: {
+  testID: string;
+  out: boolean;
+  warn: boolean;
+  fill: { testID: string; pct: number; failed: boolean } | null;
+  title: string;
+  /** The open or closed mark after the title. */
+  chevron?: string;
+  sub: string | null;
+  shown: string | null;
+  when: string;
+  label: string;
+  onPress: () => void;
+  expanded?: boolean;
+  children?: React.ReactNode;
+}) {
+  return (
+    <View style={[ui.msg, out ? ui.msgOut : ui.msgIn]} testID={testID}>
+      <View style={ui.msgLine}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={label}
+          accessibilityState={expanded === undefined ? undefined : { expanded }}
+          onPress={onPress}
+          style={({ pressed }) => [ui.bubble, out ? ui.bubbleOut : null, warn ? ui.bubbleWarn : null, fill ? fillStyles.clip : null, pressed ? ui.pressed : null]}
+        >
+          {fill ? <BubbleFill testID={fill.testID} progress={fill.pct} failed={fill.failed} done={false} /> : null}
+          {chevron === undefined ? (
+            <Text style={ui.rowTitle} numberOfLines={2}>{title}</Text>
+          ) : (
+            <View style={styles.titleLine}>
+              <Text style={[ui.rowTitle, styles.titleText]} numberOfLines={2}>{title}</Text>
+              <Text style={ui.hint}>{chevron}</Text>
+            </View>
+          )}
+          {sub !== null ? <Text style={ui.hint}>{sub}</Text> : null}
+          {shown !== null ? <Text style={warn ? ui.bubbleState : ui.hint}>{shown}</Text> : null}
+          <Text style={ui.msgWhen}>{when}</Text>
+        </Pressable>
+      </View>
+      <View style={ui.msgActions}>{children}</View>
+    </View>
+  );
+}
 
 /**
  * One bubble for a whole folder (design `msgFolderHTML`). It replaces the
@@ -43,27 +94,81 @@ export function FolderBubble({ row, savedLine, onOpen, percentOf, onStopRunning,
   ].filter(Boolean).join(', ');
 
   return (
-    <View style={[ui.msg, out ? ui.msgOut : ui.msgIn]} testID={`bubble-folder-${row.key}`}>
-      <View style={ui.msgLine}>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={label}
-          onPress={() => onOpen(row)}
-          style={({ pressed }) => [ui.bubble, out ? ui.bubbleOut : null, warn ? ui.bubbleWarn : null, fillOn ? fillStyles.clip : null, pressed ? ui.pressed : null]}
-        >
-          {fillOn ? <BubbleFill testID={`bubble-fill-${row.key}`} progress={pct} failed={row.state === 'failed'} done={false} /> : null}
-          <Text style={ui.rowTitle} numberOfLines={2}>{row.name}</Text>
-          <Text style={ui.hint}>{folderSub(row, size)}</Text>
-          {shown !== null ? <Text style={warn ? ui.bubbleState : ui.hint}>{shown}</Text> : null}
-          <Text style={ui.msgWhen}>{waiting ? 'Waiting' : whenLabel(row.at)}</Text>
-        </Pressable>
-      </View>
-      <View style={ui.msgActions}>
-        <Quick label={`Open ${row.name}`} text="Open" onPress={() => onOpen(row)} />
-        {onStopRunning && running ? (
-          <Quick label="Stop sending" text="Stop" testID={`thread-stop-${row.transferId}`} onPress={onStopRunning} />
-        ) : null}
-      </View>
-    </View>
+    <GroupBubble
+      testID={`bubble-folder-${row.key}`}
+      out={out}
+      warn={warn}
+      fill={fillOn ? { testID: `bubble-fill-${row.key}`, pct, failed: row.state === 'failed' } : null}
+      title={row.name}
+      sub={folderSub(row, size)}
+      shown={shown}
+      when={waiting ? 'Waiting' : whenLabel(row.at)}
+      label={label}
+      onPress={() => onOpen(row)}
+    >
+      <Quick label={`Open ${row.name}`} text="Open" onPress={() => onOpen(row)} />
+      {onStopRunning && running ? (
+        <Quick label="Stop sending" text="Stop" testID={`thread-stop-${row.transferId}`} onPress={onStopRunning} />
+      ) : null}
+    </GroupBubble>
+  );
+}
+
+/**
+ * One bubble for the loose files of one send of more than 3 files (design
+ * `thread-previews.html`). The title is `N files · <size>`. A press opens or closes it. The screen keeps the
+ * open state and draws the item bubbles below it. The fill and the count use
+ * the transfer state and the byte sum of the items, not the first item.
+ */
+export function PillBubble({ row, open, onToggle, percentOf, onStopRunning, meta }: {
+  row: PillRow;
+  open: boolean;
+  onToggle: (row: PillRow) => void;
+  /** The percent of one file, 0 to 100. */
+  percentOf?: (item: ThreadItem) => number | undefined;
+  /** Stops a transfer that runs now. Shows the Stop sending control. */
+  onStopRunning?: () => void;
+  /** The speed text. It follows the state word while the pill fills. */
+  meta?: string;
+}) {
+  const out = row.direction === 'out';
+  const n = row.items.length;
+  const size = humanBytes(row.bytes);
+  const running = row.state === 'receiving' || row.state === 'sending';
+  const fillOn = percentOf !== undefined && row.bytes > 0 && (running || row.state === 'failed');
+  const doneBytes = fillOn
+    ? row.items.reduce((sum, i) => sum + ((i.size ?? 0) * Math.min(100, Math.max(0, percentOf(i) ?? 0))) / 100, 0)
+    : 0;
+  const pct = fillOn ? Math.min(100, Math.floor((doneBytes * 100) / row.bytes)) : 0;
+  const doneCount = fillOn ? row.items.filter((c) => percentOf(c) === 100).length : undefined;
+  const word = folderStateWord({ state: row.state, files: n, children: row.items, direction: row.direction }, doneCount);
+  // The state word of a failed pill holds the count. A running pill adds it.
+  const failedNote = row.failed > 0 && running ? `${row.failed} failed` : null;
+  const shown = [word, failedNote, running ? meta : undefined].filter(Boolean).join(' · ') || null;
+  const warn = row.state === 'failed' || row.state === 'held' || row.failed > 0;
+  const waiting = row.state === 'waiting' || row.state === 'trying';
+  // The grouped pill says "files" on every app, as the staging pill does (user ruling, wave 4).
+  const title = [plural(n, 'file', 'files'), size].filter(Boolean).join(' · ');
+  const label = [plural(n, 'file', 'files'), size, shown === null ? '' : shown.charAt(0).toLowerCase() + shown.slice(1)].filter(Boolean).join(', ');
+
+  return (
+    <GroupBubble
+      testID={`bubble-pill-${row.transferId}`}
+      out={out}
+      warn={warn}
+      fill={fillOn ? { testID: `bubble-fill-${row.key}`, pct, failed: row.state === 'failed' } : null}
+      title={title}
+      chevron={open ? '\u25B4' : '\u25BE'}
+      sub={null}
+      shown={shown}
+      when={waiting ? 'Waiting' : whenLabel(row.at)}
+      label={label}
+      onPress={() => onToggle(row)}
+      expanded={open}
+    >
+      {onStopRunning && running ? (
+        <Quick label="Stop sending" text="Stop" testID={`thread-stop-${row.transferId}`} onPress={onStopRunning} />
+      ) : null}
+    </GroupBubble>
   );
 }

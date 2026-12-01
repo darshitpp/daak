@@ -182,6 +182,8 @@ export interface ThreadItem {
   text: string | null;
   state: ItemState;
   destPath: string | null;
+  /** The path of the picked file of a sent item. Only the preview reads it. */
+  sourcePath?: string | null;
   at: number;
   transferState: string;
   error: string | null;

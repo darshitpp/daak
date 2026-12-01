@@ -1,4 +1,7 @@
 import NativeDaakShare from '@daak/rn-share';
+import { materializeError, parseMediaRefs, parsePicked, pickMediaError, type MediaRef, type PickedItems } from './picked';
+
+export type { PickedItems } from './picked';
 
 export interface ShareRequest { text?: string; urls?: string[]; mime?: string }
 
@@ -37,30 +40,43 @@ export async function pickFolder(): Promise<string | null> {
   try {
     return (await NativeDaakShare.pickFolder()) ?? null;
   } catch (e) {
-    const err = e as { code?: unknown; message?: unknown };
-    const message = typeof err.message === 'string' ? err.message : '';
-    if (err.code === 'NO_SPACE' && !message.startsWith('NO_SPACE:')) {
-      throw new Error(`NO_SPACE:${message}`);
-    }
-    if (err.code === 'EMPTY' && message !== 'EMPTY') throw new Error('EMPTY');
-    if (err.code === 'NOT_DOWNLOADED' && message !== 'NOT_DOWNLOADED') {
-      throw new Error('NOT_DOWNLOADED');
-    }
-    throw e;
+    throw copyError(e);
   }
 }
 
-export type MediaRef = { token: string; name: string; size: number | null };
+/** The error of a folder copy, with the code in the message. Other errors pass through. */
+function copyError(e: unknown): unknown {
+  const err = e as { code?: unknown; message?: unknown };
+  const message = typeof err.message === 'string' ? err.message : '';
+  if (err.code === 'NO_SPACE' && !message.startsWith('NO_SPACE:')) {
+    return new Error(`NO_SPACE:${message}`);
+  }
+  if (err.code === 'EMPTY' && message !== 'EMPTY') return new Error('EMPTY');
+  if (err.code === 'NOT_DOWNLOADED' && message !== 'NOT_DOWNLOADED') {
+    return new Error('NOT_DOWNLOADED');
+  }
+  return e;
+}
 
-const isMediaRef = (v: unknown): v is MediaRef => {
-  if (typeof v !== 'object' || v === null) return false;
-  const r = v as { token?: unknown; name?: unknown; size?: unknown };
-  return (
-    typeof r.token === 'string' &&
-    typeof r.name === 'string' &&
-    (r.size === null || (typeof r.size === 'number' && Number.isFinite(r.size) && r.size >= 0))
-  );
-};
+/**
+ * Ask the user for files and folders in one picker (iOS). Resolves the private
+ * copies, or `null` on cancel. The copy errors are the errors of `pickFolder`.
+ * Android has no merged picker, so this rejects there.
+ */
+export async function pickFilesOrFolders(): Promise<PickedItems | null> {
+  if (typeof NativeDaakShare.pickFilesOrFolders !== 'function') {
+    throw new Error('pickFilesOrFolders is not available on this platform');
+  }
+  let raw: string | null | undefined;
+  try {
+    raw = await NativeDaakShare.pickFilesOrFolders();
+  } catch (e) {
+    throw copyError(e);
+  }
+  return parsePicked(raw);
+}
+
+export type { MediaRef } from './picked';
 
 /**
  * Ask the user for photos and videos. Resolves references only: a token, a
@@ -77,19 +93,9 @@ export async function pickMedia(): Promise<MediaRef[]> {
   try {
     raw = await NativeDaakShare.pickMedia();
   } catch (e) {
-    const err = e as { code?: unknown; message?: unknown };
-    if (err.code === 'E_TOO_MANY' || err.message === 'E_TOO_MANY') throw new Error('E_TOO_MANY');
-    if (err.code === 'E_PICK_BUSY' || err.message === 'a pick is open') throw new Error('E_PICK_BUSY');
-    throw e;
+    throw pickMediaError(e);
   }
-  if (typeof raw !== 'string') return [];
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return [];
-  }
-  return Array.isArray(parsed) ? parsed.filter(isMediaRef) : [];
+  return parseMediaRefs(raw);
 }
 
 /**
@@ -104,19 +110,7 @@ export async function materializeMedia(token: string): Promise<string> {
   try {
     return await NativeDaakShare.materialize(token);
   } catch (e) {
-    const err = e as { code?: unknown; message?: unknown };
-    const message = typeof err.message === 'string' ? err.message : '';
-    if (message.startsWith('NO_SPACE:') && /^NO_SPACE:\d+$/.test(message)) throw new Error(message);
-    if (err.code === 'NO_SPACE') throw new Error(`NO_SPACE:${message.replace(/\D/g, '')}`);
-    if (err.code === 'E_SOURCE_GONE' || message === 'E_SOURCE_GONE') {
-      throw new Error('E_SOURCE_GONE');
-    }
-    // An iCloud item that did not download keeps its own code: the screen has its text.
-    if (err.code === 'NOT_DOWNLOADED' || message === 'NOT_DOWNLOADED') {
-      throw new Error('NOT_DOWNLOADED');
-    }
-    // Any other error gets a fixed message, so no name or URI can pass through.
-    throw new Error('E_MATERIALIZE');
+    throw materializeError(e);
   }
 }
 

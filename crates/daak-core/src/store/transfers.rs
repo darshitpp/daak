@@ -117,7 +117,46 @@ fn fresh_start_in(
     Ok(())
 }
 
+/// Write the source path of one item. A retry or a second enqueue of the
+/// same item replaces the path.
+pub(crate) fn put_outbound_source(
+    c: &rusqlite::Connection,
+    transfer_id: &[u8; 16],
+    item_index: u32,
+    path: &str,
+) -> Result<()> {
+    c.execute(
+        "INSERT INTO outbound_sources (transfer_id, item_index, path) VALUES (?1, ?2, ?3)
+         ON CONFLICT(transfer_id, item_index) DO UPDATE SET path = excluded.path",
+        rusqlite::params![&transfer_id[..], item_index as i64, path],
+    )?;
+    Ok(())
+}
+
 impl Db {
+    pub fn put_outbound_source(
+        &self,
+        transfer_id: &[u8; 16],
+        item_index: u32,
+        path: &str,
+    ) -> Result<()> {
+        put_outbound_source(&self.conn(), transfer_id, item_index, path)
+    }
+
+    /// The source paths of a sent transfer as `(item_index, path)`, in item
+    /// order. A transfer with no rows gives an empty list.
+    pub fn outbound_sources(&self, transfer_id: &[u8; 16]) -> Result<Vec<(u32, String)>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT item_index, path FROM outbound_sources
+              WHERE transfer_id = ?1 ORDER BY item_index",
+        )?;
+        let rows = stmt.query_map(rusqlite::params![&transfer_id[..]], |r| {
+            Ok((r.get::<_, i64>(0)? as u32, r.get::<_, String>(1)?))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
     pub fn upsert_transfer(&self, t: &TransferRow) -> Result<()> {
         insert_transfer(&self.conn(), t)
     }
@@ -242,6 +281,24 @@ impl Db {
               WHERE transfer_id = ?1 AND state != 'canceled'",
             rusqlite::params![&id[..], state, now()],
         )?;
+        Ok(n > 0)
+    }
+
+    // Set the state only when the row is in one of `from`. The sender uses it
+    // for `active`: a cancel, a done row, or a failed row must not read active
+    // again. True only when the write matched.
+    pub fn set_transfer_state_from(&self, id: &[u8; 16], from: &[&str], to: &str) -> Result<bool> {
+        let marks = vec!["?"; from.len()].join(",");
+        let sql = format!(
+            "UPDATE transfers SET state = ?, updated_at = ?
+              WHERE transfer_id = ? AND state IN ({marks})"
+        );
+        let mut params: Vec<rusqlite::types::Value> =
+            vec![to.to_string().into(), now().into(), id.to_vec().into()];
+        params.extend(from.iter().map(|s| s.to_string().into()));
+        let n = self
+            .conn()
+            .execute(&sql, rusqlite::params_from_iter(params))?;
         Ok(n > 0)
     }
 

@@ -25,10 +25,30 @@ export interface Spec extends TurboModule {
    */
   scheduleProcessing(earliestSeconds: number): Promise<void>;
   /**
-   * Android only: raise a low-importance dataSync foreground service so a long
-   * transfer is not killed. A no-op resolve on iOS, which has no equivalent.
+   * Android: raise a low-importance dataSync foreground service so a long
+   * transfer is not killed. iOS: start the transfer Live Activity, or change
+   * its title.
    */
   startForegroundSync(label: string): Promise<void>;
+  /**
+   * The progress of one transfer. Android: the notification. iOS: the Live
+   * Activity, with no name. The native side passes at most one update each
+   * second. `itemCount` is the number of file items of the transfer. iOS
+   * shows it on the Live Activity. Android ignores it.
+   */
+  updateForegroundSync(
+    transferId: string,
+    deviceName: string,
+    fileName: string,
+    bytesDone: number,
+    bytesTotal: number,
+    itemCount: number,
+  ): void;
+  /**
+   * One transfer ended (done, failed, or stopped in the app). iOS: the Live
+   * Activity removes its file count. Android: no-op.
+   */
+  finishForegroundSync(transferId: string): void;
   stopForegroundSync(): Promise<void>;
   /**
    * Wakes the engine's outbox. NOT a drain: the outbox worker has its own

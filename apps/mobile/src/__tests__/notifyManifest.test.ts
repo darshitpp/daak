@@ -56,7 +56,12 @@ describe('rn-notify Android library build', () => {
   it('uses the notify namespace, minSdk 26 and a repositories block', () => {
     expect(gradle).toMatch(/namespace 'dev\.darshit\.daak\.notify'/);
     expect(gradle).toMatch(/minSdkVersion 26/);
-    expect(gradle).toMatch(/^repositories \{ google\(\); mavenCentral\(\) \}/m);
+    expect(gradle).toMatch(/^repositories \{\s*google\(\)[;\s]+mavenCentral\(\)/m);
+  });
+
+  // Task 3: NotifyPictureTest runs under JUnit, with the rn-bgsched setup.
+  it('has the JUnit test dependency', () => {
+    expect(gradle).toContain("testImplementation 'junit:junit:4.13.2'");
   });
 });
 
@@ -230,7 +235,8 @@ describe('the failed-send category has its own channel and its own buttons', () 
     expect(post).toMatch(/channelFor\(category\)/);
     expect(kotlin).toMatch(/private fun channelFor\(category: String\)[^\n]*\n?[^\n]*CH_FAILED_V2[^\n]*CH_RECEIVED_V2/);
     expect(post).not.toMatch(/category\.ifEmpty/);
-    expect(post).not.toMatch(/addAction/);
+    // Task 7: the one button is Open, for a receive of one saved file.
+    expect(post.match(/addAction\(/g) ?? []).toHaveLength(1);
   });
 
   it('iOS builds one category for each JSON entry and keeps Share off daak.failed', () => {
@@ -413,12 +419,42 @@ describe('the received banner shows an image thumbnail', () => {
     '../../../../modules/rn-notify/android/src/main/java/dev/darshit/daak/notify/DaakNotifyModule.kt',
   );
 
-  it('sets a large icon from the first image the entry saved', () => {
+  // Task 3: the collapsed row shows the large icon. The expanded view shows a
+  // BigPictureStyle of the same bitmap with the large icon hidden: one picture.
+  // NotifyPictureTest (JUnit) tests the decision.
+  it('sets a large icon and a big picture from the first image the entry saved', () => {
     const post = module.slice(
       module.indexOf('override fun post('),
       module.indexOf('override fun cancel('),
     );
-    expect(post).toContain('thumbnailOf(payloadJson)?.let { setLargeIcon(it) }');
+    // Final review 1: a locked keyguard gives no picture and no decode.
+    expect(post).toContain('val picture = NotifyPicture.forPost(keyguardLocked()) { thumbnailOf(payloadJson) }');
+    expect(post).toContain('picture.largeIcon?.let { setLargeIcon(it) }');
+    expect(post).toContain('.setStyle(pictureStyle(picture, body))');
+    expect(module).toContain('NotificationCompat.BigPictureStyle().bigPicture(big)');
+    expect(module).toContain('style.bigLargeIcon(null as Bitmap?)');
+  });
+
+  // Final review 1: the default Android lock screen shows the private version.
+  // No KeyguardManager counts as locked (the safe side).
+  it('reads the keyguard at post time, and no manager counts as locked', () => {
+    expect(module).toContain(
+      '(ctx.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager)?.isKeyguardLocked ?: true',
+    );
+  });
+
+  // Final review 3, rule B4: the codegen body of the optional hasAppGroup
+  // never settles. JS calls it on iOS only. The Android override resolves
+  // false, so a call can never hang.
+  it('overrides hasAppGroup and resolves false', () => {
+    expect(module).toContain('override fun hasAppGroup(promise: Promise) = promise.resolve(false)');
+  });
+
+  it('gives the public version no picture', () => {
+    const pub = module.slice(module.indexOf('.setPublicVersion('), module.indexOf('.build())', module.indexOf('.setPublicVersion(')));
+    expect(pub).toContain('NotifyPicture.forPublic<Bitmap>()');
+    expect(pub).not.toContain('thumbnailOf');
+    expect(pub).not.toContain('BigPictureStyle');
   });
 
   // A modern phone photo decoded at full size is tens of megabytes, and this
@@ -441,11 +477,21 @@ describe('the Android banner carries no action buttons', () => {
     module.indexOf('override fun cancel('),
   );
 
-  // The two buttons were REMOVED. Open did nothing whenever the app was not in
-  // front, and Share built a URI for a path the download-folder move had
-  // deleted. A button is a promise; withhold it until it keeps the promise.
-  it('adds no action button', () => {
-    expect(post).not.toContain('addAction(');
+  // Share stays REMOVED: it built a URI for a path the download-folder move
+  // had deleted. Task 7 adds ONE button, Open, for a receive of one saved
+  // file. It starts the non-exported DaakOpenActivity, which checks the item
+  // state and the path before it grants a read.
+  it('adds only the Open button, for the received channel', () => {
+    const buttons = post.match(/addAction\([^\n]*/g) ?? [];
+    expect(buttons).toEqual(['addAction(0, "Open", openFilePending(id, it))']);
+    expect(post).toMatch(/if \(channel == CH_RECEIVED_V2\) singleSavedFile\(payloadJson\)/);
+    expect(module).toMatch(/setClassName\(ctx\.packageName, "dev\.darshit\.daak\.bgsched\.DaakOpenActivity"\)/);
+  });
+
+  // A secure lock screen shows no file name and no device name.
+  it('sets a private visibility with a generic public version', () => {
+    expect(post).toContain('setVisibility(NotificationCompat.VISIBILITY_PRIVATE)');
+    expect(post).toContain('setPublicVersion(');
   });
 
   // The BODY tap keeps the one useful verb -- land on the Inbox -- by launching
@@ -527,5 +573,34 @@ describe('the native notify spec has the silent parameter', () => {
   // D1 added a seventh parameter, thread: string, after silent.
   it('post has a sixth parameter silent: boolean and a seventh parameter thread: string', () => {
     expect(spec).toMatch(/post\(id: string, title: string, body: string, category: string, payloadJson: string, silent: boolean, thread: string\): Promise<void>/);
+  });
+});
+
+describe('the rn-bgsched notification receivers (final review B2, B7)', () => {
+  const bg = '../../../../modules/rn-bgsched/android/src/main/java/dev/darshit/daak/bgsched/';
+  const code = (src: string) =>
+    src
+      .split('\n')
+      .filter((l) => !/^\s*(\/\/|\*|\/\*\*)/.test(l))
+      .join('\n');
+
+  // The message of a throwable can hold the content URI with the peer file
+  // name, or the absolute path. Logcat must get the class name only.
+  it('DaakOpenActivity logs no throwable and no message', () => {
+    const open = code(read(bg + 'DaakOpenActivity.kt'));
+    expect(open).toContain('Log.w(TAG, "open failed: ${t.javaClass.simpleName}")');
+    expect(open).not.toMatch(/Log\.\w\([^\n]*,\s*t\)/);
+    expect(open).not.toMatch(/t\.message|localizedMessage|stackTrace/);
+  });
+
+  // With no engine in this process, a Cancel tap must not consume the token.
+  // Else the progress line and the Cancel button go, and nothing is canceled.
+  it('a cancel with no engine keeps the token', () => {
+    const rx = code(read(bg + 'DaakCancelReceiver.kt'));
+    const body = rx.slice(rx.indexOf('override fun onReceive('));
+    const hook = body.indexOf('val cancel = DaakWake.cancel ?: return');
+    const take = body.indexOf('DaakSyncService.takeCancelToken(');
+    expect(hook).toBeGreaterThan(-1);
+    expect(take).toBeGreaterThan(hook);
   });
 });

@@ -6,6 +6,8 @@ vi.mock('@daak/rn-bgsched', () => ({
     scheduleAppRefresh: vi.fn(async () => {}),
     scheduleProcessing: vi.fn(async () => {}),
     startForegroundSync: vi.fn(async () => {}),
+    updateForegroundSync: vi.fn(),
+    finishForegroundSync: vi.fn(),
     stopForegroundSync: vi.fn(async () => {}),
     enqueueDrain: vi.fn(async () => {}),
     requestBatteryExemption: vi.fn(async () => {}),
@@ -18,11 +20,14 @@ import NativeDaakBgSched from '@daak/rn-bgsched';
 import {
   DAAK_BG_IDENTIFIERS,
   enqueueDrain,
+  finishTransferForeground,
   initBackgroundSync,
   requestBatteryExemption,
   startTransferForeground,
   stopTransferForeground,
+  updateTransferForeground,
 } from './bgsched';
+import { titleFor } from './notifyTitle';
 
 const native = vi.mocked(NativeDaakBgSched);
 
@@ -67,9 +72,27 @@ describe('initBackgroundSync', () => {
 });
 
 describe('the foreground / drain / battery affordances', () => {
-  it('passes the label through to the native service', async () => {
-    await startTransferForeground('Sending with Daak');
-    expect(native.startForegroundSync).toHaveBeenCalledWith('Sending with Daak');
+  it('passes the direction title through to the native service', async () => {
+    await startTransferForeground(titleFor(true, false)!);
+    expect(native.startForegroundSync).toHaveBeenCalledWith('Sending');
+  });
+
+  // A second start on a running service replaces its notification. That is
+  // the title update path: no separate native update call exists.
+  it('passes a changed title through on the next start', async () => {
+    await startTransferForeground(titleFor(true, false)!);
+    await startTransferForeground(titleFor(true, true)!);
+    expect(native.startForegroundSync.mock.calls).toEqual([['Sending'], ['Sending and receiving']]);
+  });
+
+  it('passes the progress, the names and the item count through to the native service', () => {
+    updateTransferForeground('t1', 'Pixel', 'a.jpg', 10, 100, 3);
+    expect(native.updateForegroundSync).toHaveBeenCalledWith('t1', 'Pixel', 'a.jpg', 10, 100, 3);
+  });
+
+  it('passes the end of one transfer through to the native side', () => {
+    finishTransferForeground('t1');
+    expect(native.finishForegroundSync).toHaveBeenCalledWith('t1');
   });
 
   it('stops the foreground service', async () => {

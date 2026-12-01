@@ -33,13 +33,20 @@ export interface Spec extends TurboModule {
    */
   fileSizes(paths: string[]): Promise<(number | null)[]>;
   /**
-   * The file count and total bytes of a folder tree. Symlinks are skipped.
-   * Resolves `null` when the path is not a readable folder.
+   * The file count, the total bytes, and the file list of a folder tree.
+   * Symlinks are skipped and not listed. Resolves `null` when the path is not
+   * a readable folder.
+   *
+   * `list` holds the regular files below the folder: each `path` is relative
+   * to the folder, with `/` separators, no leading `/`, and no `.` or `..`
+   * part. It is sorted by path and holds at most `FOLDER_LIST_LIMIT` (2000)
+   * entries. `files` stays the true count. Call it only on a picked folder.
    *
    * This method and the next two are required. iOS, Android, and macOS
-   * implement all three.
+   * implement all three, and all three return `list`. An old native build can
+   * omit `list`.
    */
-  folderStats(path: string): Promise<{ files: number; bytes: number } | null>;
+  folderStats(path: string): Promise<{ files: number; bytes: number; list?: { path: string; size: number }[] } | null>;
   /**
    * The free bytes that the app can use for its send cache. It counts space
    * that the system can clear. It rejects when the OS gives no value. The

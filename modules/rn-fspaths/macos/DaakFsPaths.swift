@@ -127,9 +127,11 @@ class DaakFsPaths: NSObject {
     }
   }
 
-  /// The file count and total bytes under a folder. A symlink is skipped, so a
-  /// link cannot pull in a tree outside the folder or loop forever. `NSNull`
-  /// marks a path that is not a readable folder.
+  /// The file count, the total bytes, and the file list under a folder. A
+  /// symlink is skipped and not listed, so a link cannot pull in a tree outside
+  /// the folder or loop forever. The list holds the paths below the root (see
+  /// `FolderList`), sorted, at most `FolderList.limit`. `NSNull` marks a path
+  /// that is not a readable folder.
   @objc func folderStats(_ path: String,
                          resolve: @escaping RCTPromiseResolveBlock,
                          reject: @escaping RCTPromiseRejectBlock) {
@@ -155,19 +157,21 @@ class DaakFsPaths: NSObject {
         resolve(NSNull())
         return
       }
-      var files = 0
-      var bytes = 0
+      let rootPath = root.resolvingSymlinksInPath().path
+      var listing = FolderListing()
       for case let url as URL in walker {
         guard let v = try? url.resourceValues(forKeys: Set(keys)),
-              v.isSymbolicLink != true, v.isRegularFile == true else { continue }
-        files += 1
-        bytes += v.fileSize ?? 0
+              v.isSymbolicLink != true, v.isRegularFile == true,
+              // A file that resolves outside the root does not count.
+              let rel = FolderList.listed(root: rootPath, url: url) else { continue }
+        listing.add(rel, v.fileSize ?? 0)
       }
       if unreadable {
         resolve(NSNull())
         return
       }
-      resolve(["files": files, "bytes": bytes])
+      let list = listing.entries().map { ["path": $0.path, "size": $0.size] as [String: Any] }
+      resolve(["files": listing.files, "bytes": listing.bytes, "list": list])
     }
   }
 
@@ -178,10 +182,25 @@ class DaakFsPaths: NSObject {
     resolve(NSNull())
   }
 
-  /// No copy exists on macOS, so there is nothing to sweep.
+  /// No copy exists on macOS. The sweep deletes each thumbnail in
+  /// `<caches>/thumbs` that nobody used for 7 days. RNShare makeThumbnail sets
+  /// the mtime of a thumbnail at each use, so a thumbnail in use stays.
   @objc func sweepPickedCopies(_ resolve: @escaping RCTPromiseResolveBlock,
                                reject: @escaping RCTPromiseRejectBlock) {
-    resolve(NSNull())
+    DispatchQueue.global(qos: .utility).async {
+      let fm = FileManager.default
+      let dir = fm.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("thumbs", isDirectory: true)
+      let limit = Date().addingTimeInterval(-7 * 24 * 60 * 60)
+      let files = (try? fm.contentsOfDirectory(
+        at: dir, includingPropertiesForKeys: [.contentModificationDateKey], options: [])) ?? []
+      for file in files {
+        guard let used = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?
+          .contentModificationDate, used < limit else { continue }
+        try? fm.removeItem(at: file)
+      }
+      resolve(NSNull())
+    }
   }
 
   /// Ask for a folder and REMEMBER it.
@@ -423,5 +442,62 @@ class DaakFsPaths: NSObject {
   @objc func photosAccessStatus(_ resolve: @escaping RCTPromiseResolveBlock,
                                 reject: @escaping RCTPromiseRejectBlock) {
     resolve("unavailable")
+  }
+}
+
+/// The pure rules of the folderStats file list: the relative path, the root
+/// check, the sort, and the cap. The Android twin is `FolderList.kt`.
+enum FolderList {
+  /// FOLDER_LIST_LIMIT: the list holds at most this count of files. The file
+  /// count stays true.
+  static let limit = 2000
+
+  /// The path of `child` below `root`, with `/` separators and no leading `/`.
+  /// The compare is on UTF-8 bytes, so `albumX` is not below `album`. A part
+  /// that is empty, `.`, or `..` gives nil. A path not below `root` gives nil.
+  static func relPath(root: String, child: String) -> String? {
+    let prefix = Array((root.hasSuffix("/") ? root : root + "/").utf8)
+    let bytes = Array(child.utf8)
+    guard bytes.count > prefix.count, bytes.starts(with: prefix) else { return nil }
+    let rel = String(decoding: bytes[prefix.count...], as: UTF8.self)
+    let parts = rel.split(separator: "/", omittingEmptySubsequences: false)
+    guard !parts.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }) else { return nil }
+    return rel
+  }
+
+  /// The listed path of a file, or nil. `root` is the root after
+  /// `resolvingSymlinksInPath()`. The file goes through the same call, so a
+  /// file that resolves outside the root gives nil.
+  static func listed(root: String, url: URL) -> String? {
+    relPath(root: root, child: url.resolvingSymlinksInPath().path)
+  }
+}
+
+/// The count, the bytes, and the first `cap` paths in sorted order. The list
+/// is cut to `cap` each time it reaches 2 * `cap`, so the memory stays bounded.
+struct FolderListing {
+  let cap: Int
+  private(set) var files = 0
+  private(set) var bytes = 0
+  private var kept: [(path: String, size: Int)] = []
+
+  init(cap: Int = FolderList.limit) { self.cap = cap }
+
+  mutating func add(_ path: String, _ size: Int) {
+    files += 1
+    bytes += size
+    kept.append((path, size))
+    if kept.count >= 2 * cap { trim() }
+  }
+
+  /// The kept paths and sizes, sorted by path, at most `cap`.
+  mutating func entries() -> [(path: String, size: Int)] {
+    trim()
+    return kept
+  }
+
+  private mutating func trim() {
+    kept.sort { $0.path < $1.path }
+    if kept.count > cap { kept.removeLast(kept.count - cap) }
   }
 }

@@ -41,6 +41,21 @@ describe('onReceived', () => {
     expect(post).toHaveBeenCalledWith(e, null);
   });
 
+  // Task 3: the notification thumbnail.
+  it('no tag passes the thumbnail to the post', async () => {
+    const e = entry();
+    await onReceived(e, 1, 0, { text: null, thumbnailPath: 'file:///c/thumbs/a.jpg' });
+    expect(post).toHaveBeenCalledWith(e, null, { thumbnailPath: 'file:///c/thumbs/a.jpg' });
+  });
+
+  it('a batched share keeps the first thumbnail on each later post', async () => {
+    await onReceived(tagged(1, 3), 1, 0, { thumbnailPath: 'file:///c/thumbs/first.jpg' });
+    await onReceived(tagged(2, 3), 1, 1, { thumbnailPath: 'file:///c/thumbs/second.jpg' });
+    await onReceived(tagged(3, 3), 1, 2, { thumbnailPath: null });
+    expect(post).toHaveBeenCalledTimes(3);
+    for (const i of [0, 1, 2]) expect(opts(i)?.thumbnailPath).toBe('file:///c/thumbs/first.jpg');
+  });
+
   it('m 1 posts one notification with sound', async () => {
     const e = tagged(1, 1);
     await onReceived(e, 1, 0, { text: null });

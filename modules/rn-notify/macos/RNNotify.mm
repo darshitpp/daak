@@ -1,9 +1,95 @@
 #import "RNNotify.h"
 
+#import <CoreGraphics/CoreGraphics.h>
 #import <UserNotifications/UserNotifications.h>
+
+#import "DaakNotifyLock.h"
+#include <stdlib.h>
+#include <sys/stat.h>
 
 static NSString *const DaakEvent = @"DaakSystemNotifyAction";
 static NSString *const DaakCategory = @"daak.inbox";
+
+// MARK: - Thumbnail attachment (Task 13c)
+//
+// The payload key `thumbnailPath` is OPTIONAL. apps/desktop/src/notify.ts sets
+// it for a received photo or video (Task 3). Rules (the plan "Security rules"):
+// - the path (or file:// URL) is absolute and is not a symlink (lstat);
+// - after realpath it is a regular file below <caches>/thumbs, the cache dir
+//   of makeThumbnail in modules/rn-share/macos/RNShare.mm;
+// - it holds 1 byte to 512 KiB.
+// UNNotificationAttachment MOVES its file into the notification store. So the
+// attachment gets a COPY in the temp dir, never the cache file. Any failure
+// gives nil, and the banner posts with no attachment.
+static const long long kNotifyThumbMaxBytes = 512LL * 1024;
+
+static NSString *DaakNotifyRealPath(NSString *path) {
+  char *buf = realpath(path.fileSystemRepresentation, NULL);
+  if (buf == NULL) return nil;
+  NSString *out = [NSString stringWithUTF8String:buf];
+  free(buf);
+  return out;
+}
+
+static BOOL DaakNotifyThumbSizeOK(NSString *path) {
+  struct stat st;
+  return lstat(path.fileSystemRepresentation, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0 &&
+         st.st_size <= kNotifyThumbMaxBytes;
+}
+
+static UNNotificationAttachment *DaakNotifyThumbAttachment(NSString *raw) {
+  NSString *path = [raw hasPrefix:@"file://"] ? [NSURL URLWithString:raw].path : raw;
+  if (path.length == 0 || ![path hasPrefix:@"/"]) return nil;
+  // lstat does not follow a symlink in the last part. A symlink is not S_ISREG.
+  if (!DaakNotifyThumbSizeOK(path)) return nil;
+  NSFileManager *fm = NSFileManager.defaultManager;
+  NSURL *caches = [fm URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject;
+  NSString *root = DaakNotifyRealPath([caches URLByAppendingPathComponent:@"thumbs" isDirectory:YES].path);
+  NSString *target = DaakNotifyRealPath(path);
+  if (root == nil || target == nil) return nil;
+  NSString *prefix = [root hasSuffix:@"/"] ? root : [root stringByAppendingString:@"/"];
+  if (![target hasPrefix:prefix]) return nil;
+  NSURL *dir = [[NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES]
+      URLByAppendingPathComponent:@"daak-notify" isDirectory:YES];
+  [fm createDirectoryAtURL:dir withIntermediateDirectories:YES attributes:nil error:nil];
+  NSURL *copy = [dir URLByAppendingPathComponent:[NSUUID.UUID.UUIDString stringByAppendingString:@".jpg"]];
+  if (![fm copyItemAtPath:target toPath:copy.path error:nil]) return nil;
+  // The file can change between the check and the copy. Check the copy too.
+  UNNotificationAttachment *attachment = nil;
+  if (DaakNotifyThumbSizeOK(copy.path)) {
+    attachment = [UNNotificationAttachment attachmentWithIdentifier:@"thumb" URL:copy options:nil error:nil];
+  }
+  if (attachment == nil) [fm removeItemAtURL:copy error:nil];
+  return attachment;
+}
+
+// Task 3: a copy that no attachment took stays in <tmp>/daak-notify. The module
+// start deletes each copy in that dir older than 1 day. Only that dir.
+static const NSTimeInterval kNotifyThumbMaxAge = 24 * 60 * 60;
+
+static void DaakNotifySweepCopies(void) {
+  NSFileManager *fm = NSFileManager.defaultManager;
+  NSURL *dir = [[NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES]
+      URLByAppendingPathComponent:@"daak-notify" isDirectory:YES];
+  NSDate *limit = [NSDate dateWithTimeIntervalSinceNow:-kNotifyThumbMaxAge];
+  NSArray<NSURL *> *files = [fm contentsOfDirectoryAtURL:dir
+                              includingPropertiesForKeys:@[ NSURLContentModificationDateKey ]
+                                                 options:0
+                                                   error:nil];
+  for (NSURL *file in files) {
+    NSDate *mtime = nil;
+    [file getResourceValue:&mtime forKey:NSURLContentModificationDateKey error:nil];
+    if (mtime != nil && [mtime compare:limit] == NSOrderedAscending) [fm removeItemAtURL:file error:nil];
+  }
+}
+
+// True when the session screen is locked, or when the state is unknown
+// (DaakNotifyLock.h holds the rules).
+static BOOL DaakNotifyScreenLocked(void) {
+  CFDictionaryRef raw = CGSessionCopyCurrentDictionary();
+  NSDictionary *session = CFBridgingRelease(raw);
+  return DaakNotifySessionLocked(session);
+}
 
 // What the centre delegate needs from whoever is listening. A protocol rather
 // than a bare id, so the call is type-checked instead of an untyped
@@ -203,6 +289,13 @@ RCT_EXPORT_MODULE(DaakSystemNotify)
 
 - (instancetype)init {
   if (self = [super init]) {
+    // Task 3: cleanup at the module start. It reads the disk, so not on main.
+    static dispatch_once_t swept;
+    dispatch_once(&swept, ^{
+      dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        DaakNotifySweepCopies();
+      });
+    });
     [[UNUserNotificationCenter currentNotificationCenter]
         requestAuthorizationWithOptions:(UNAuthorizationOptionAlert | UNAuthorizationOptionSound)
                       completionHandler:^(BOOL granted, NSError *error) {
@@ -322,6 +415,14 @@ RCT_EXPORT_METHOD(notify : (NSString *)payloadJson resolve : (RCTPromiseResolveB
       content.categoryIdentifier = (NSString *)category;
     }
     content.userInfo = @{ @"payloadId" : (NSString *)payloadId };
+    // Optional. An absent key or a path that fails a check posts the banner
+    // with no thumbnail, as before. A locked screen gets no attachment (Fix
+    // round 1 of Task 3): the banner posts with its title and body only.
+    id thumbnailPath = payload[@"thumbnailPath"];
+    if ([thumbnailPath isKindOfClass:[NSString class]] && !DaakNotifyScreenLocked()) {
+      UNNotificationAttachment *thumb = DaakNotifyThumbAttachment((NSString *)thumbnailPath);
+      if (thumb != nil) content.attachments = @[ thumb ];
+    }
     // Identifier == payloadId ON PURPOSE: the centre REPLACES a pending or
     // delivered request carrying an identifier it already has, so a repeat for
     // one payload supersedes itself instead of stacking.

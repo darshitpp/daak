@@ -2,6 +2,7 @@ import React from 'react';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react-native';
+import { Platform } from 'react-native';
 import { mockPlatformHost } from '../testPlatformMock';
 import App from '../App';
 
@@ -47,6 +48,12 @@ const { pickFiles } = jest.requireMock('@daak/platform');
 
 beforeEach(() => {
   jest.clearAllMocks();
+  // The Files row and the Folder row are the Android rows. iOS has one merged row.
+  jest.replaceProperty(Platform, 'OS', 'android');
+});
+
+afterEach(() => {
+  jest.restoreAllMocks();
 });
 
 // THE claim is that a TAP reaches the TurboModule. `toBeDefined` cannot carry
@@ -91,8 +98,27 @@ it('reaches the platform folder picker from the Folder row', async () => {
   expect(folderStats).toHaveBeenCalledWith('/cache/daak-send/U1/album');
 });
 
-// The Add photos row reaches the platform media picker.
-it('the Add photos button reaches the platform picker', async () => {
+// Task 10b: the file list from the platform folderStats reaches the review sheet.
+it('shows the tree from the platform folder list in the review sheet', async () => {
+  const { pickFolder, folderStats } = jest.requireMock('@daak/platform');
+  pickFolder.mockResolvedValueOnce('/cache/daak-send/U1/album');
+  folderStats.mockResolvedValueOnce({ files: 2, bytes: 30, list: [{ path: 'a.txt', size: 10 }, { path: 'sub/b.txt', size: 20 }] });
+  const pixel = { deviceId: 'aa'.repeat(16), name: 'Pixel 9', addr: '192.168.1.9:40001', online: true, presence: 'online' as const, paired: true };
+  jest.spyOn(engine, 'devices').mockResolvedValue([pixel]);
+  render(<App />);
+  fireEvent.press(await screen.findByTestId('open-' + pixel.deviceId));
+  await waitFor(() => expect(screen.getByTestId('pick-files')).toBeTruthy());
+  fireEvent.press(screen.getByTestId('pick-files'));
+  fireEvent.press(screen.getByTestId('pick-menu-folder'));
+  await waitFor(() => expect(screen.getByText('album · 2 files')).toBeTruthy());
+  fireEvent.press(screen.getByTestId('open-album'));
+  await waitFor(() => expect(screen.getByTestId('file-tree')).toBeTruthy());
+  expect(screen.getByText('a.txt')).toBeTruthy();
+  expect(screen.getByText('sub/')).toBeTruthy();
+});
+
+// The Photos or Videos row reaches the platform media picker.
+it('the Photos or Videos button reaches the platform picker', async () => {
   const { pickMedia } = jest.requireMock('@daak/platform');
   pickMedia.mockResolvedValueOnce([{ token: 'tok1', name: 'IMG_1.jpg', size: 5 }]);
   const pixel = { deviceId: 'aa'.repeat(16), name: 'Pixel 9', addr: '192.168.1.9:40001', online: true, presence: 'online' as const, paired: true };
@@ -105,6 +131,41 @@ it('the Add photos button reaches the platform picker', async () => {
   fireEvent.press(screen.getByTestId('pick-menu-photos'));
   await waitFor(() => expect(screen.getByText('IMG_1.jpg')).toBeTruthy());
   expect(pickMedia).toHaveBeenCalledTimes(1);
+});
+
+// Task 11: the host decides the rows. Android keeps Files and Folder.
+const openMenu = async () => {
+  const pixel = { deviceId: 'aa'.repeat(16), name: 'Pixel 9', addr: '192.168.1.9:40001', online: true, presence: 'online' as const, paired: true };
+  jest.spyOn(engine, 'devices').mockResolvedValue([pixel]);
+  render(<App />);
+  fireEvent.press(await screen.findByTestId('open-' + pixel.deviceId));
+  await waitFor(() => expect(screen.getByTestId('pick-files')).toBeTruthy());
+  fireEvent.press(screen.getByTestId('pick-files'));
+};
+
+it('Android shows 3 rows', async () => {
+  await openMenu();
+  expect(screen.getByTestId('pick-menu-photos')).toBeTruthy();
+  expect(screen.getByTestId('pick-menu-files')).toBeTruthy();
+  expect(screen.getByTestId('pick-menu-folder')).toBeTruthy();
+  expect(screen.queryByTestId('pick-menu-anything')).toBeNull();
+});
+
+it('iOS shows 2 rows, and Files or Folders reaches the platform merged picker', async () => {
+  jest.replaceProperty(Platform, 'OS', 'ios');
+  const { pickFilesOrFolders, folderStats } = jest.requireMock('@daak/platform');
+  pickFilesOrFolders.mockResolvedValueOnce({ files: ['/cache/daak-send/F1/a.pdf'], folders: ['/cache/daak-send/U1/album'] });
+  folderStats.mockResolvedValueOnce({ files: 3, bytes: 30 });
+  await openMenu();
+  expect(screen.getByTestId('pick-menu-photos')).toBeTruthy();
+  expect(screen.queryByTestId('pick-menu-files')).toBeNull();
+  expect(screen.queryByTestId('pick-menu-folder')).toBeNull();
+  expect(pickFilesOrFolders).not.toHaveBeenCalled();
+  fireEvent.press(screen.getByTestId('pick-menu-anything'));
+  await waitFor(() => expect(screen.getByText('album · 3 files')).toBeTruthy());
+  expect(screen.getByText('a.pdf')).toBeTruthy();
+  expect(pickFilesOrFolders).toHaveBeenCalledTimes(1);
+  expect(pickFiles).not.toHaveBeenCalled();
 });
 
 // No Xcode on this host, so the macOS sheet anchor is pinned at the SOURCE

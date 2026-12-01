@@ -47,7 +47,15 @@ export function mockPlatformHost(overrides: Record<string, unknown> = {}) {
     openFile: jest.fn(async () => true),
     fileSizes: jest.fn(async (p: string[]) => p.map(() => null)),
     pickFolder: jest.fn(async () => null),
+    pickFilesOrFolders: jest.fn(async () => null),
     pickMedia: jest.fn(async () => []),
+    // No native album methods: Photos or Videos opens the system picker.
+    albumsAvailable: jest.fn(() => false),
+    albumAccess: jest.fn(async () => 'unavailable'),
+    requestAlbumAccess: jest.fn(async () => 'denied'),
+    listAlbums: jest.fn(async () => []),
+    albumRefs: jest.fn(async () => []),
+    ALBUM_SEND: { maxItems: 8, skipFailed: true },
     materializeMedia: jest.fn(async () => ''),
     folderStats: jest.fn(async () => null),
     freeBytes: jest.fn(async () => 10 * 1024 ** 3),
@@ -56,8 +64,9 @@ export function mockPlatformHost(overrides: Record<string, unknown> = {}) {
     discardPickedCopy: jest.fn(async () => undefined),
     releaseMedia: jest.fn(async () => undefined),
     sweepPickedCopies: jest.fn(async () => undefined),
+    makeThumbnail: jest.fn(async () => null),
     presentShare: jest.fn(async () => true),
-    copyToClipboard: jest.fn(async () => {}),
+    copyToClipboard: jest.fn(async () => true),
     requestBatteryExemption: jest.fn(async () => false),
     pairingBundle: jest.fn(async () => ''),
     generateQr: jest.fn(async () => ''),
@@ -83,13 +92,15 @@ export function mockPlatformHost(overrides: Record<string, unknown> = {}) {
     // It defaults ON, which is the real default.
     loadNotifyPrefs: jest.fn(async () => ({ arrival: true })),
     saveNotifyPrefs: jest.fn(async () => undefined),
+    // Final review 3: the iOS thumbnail gate. True keeps the decode path.
+    notificationThumbsAvailable: jest.fn(async () => true),
     appInfo: jest.fn(async () => ({ version: '0.1.0', build: '1' })),
     deviceInfo: jest.fn(() => 'os: android 16 (API 36)\n'),
     formatAppInfo: jest.fn(
       (i: { version: string; build: string }) => `Version ${i.version} (build ${i.build})`,
     ),
     // The batch driver of bootstrap. A test about a large send replaces it.
-    createBatchDriver: jest.fn(() => ({ start: jest.fn(), onEvent: jest.fn(), retry: jest.fn(), stop: jest.fn(), status: jest.fn(() => null), resume: jest.fn(async () => {}), dispose: jest.fn() })),
+    createBatchDriver: jest.fn(() => ({ start: jest.fn(), onEvent: jest.fn(), retry: jest.fn(), stop: jest.fn(), status: jest.fn(() => null), takeSkipped: jest.fn(() => 0), resume: jest.fn(async () => {}), dispose: jest.fn() })),
     ...overrides,
   };
 }

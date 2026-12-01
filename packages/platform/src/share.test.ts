@@ -6,6 +6,7 @@ vi.mock('@daak/rn-share', () => ({
     pickDocuments: vi.fn(async () => ['/tmp/a.pdf']),
     pickFolder: vi.fn(async () => '/tmp/dir'),
     pickMedia: vi.fn(async () => '[]'),
+    pickFilesOrFolders: vi.fn(async () => null),
     materialize: vi.fn(async () => '/cache/daak-send/U1/a.mp4'),
     releaseMedia: vi.fn(async () => {}),
     consumePendingInbox: vi.fn(async () => '[]'),
@@ -19,6 +20,7 @@ import {
   consumePendingInbox,
   materializeMedia,
   pickFiles,
+  pickFilesOrFolders,
   pickFolder,
   pickMedia,
   presentShare,
@@ -184,6 +186,13 @@ describe('pickMedia', () => {
 });
 
 describe('materializeMedia', () => {
+  it('an E_LOAD keeps the domain and the code, and drops any other text', async () => {
+    mediaMock.materialize.mockRejectedValueOnce(Object.assign(new Error('E_LOAD:NSCocoaErrorDomain:257'), { code: 'E_LOAD' }));
+    await expect(materializeMedia('t')).rejects.toThrow(/^E_LOAD:NSCocoaErrorDomain:257$/);
+    mediaMock.materialize.mockRejectedValueOnce(Object.assign(new Error('E_LOAD:/Users/d/a.heic:1'), { code: 'E_LOAD' }));
+    await expect(materializeMedia('t')).rejects.toThrow(/^E_LOAD$/);
+  });
+
   it('materializeMedia returns the path', async () => {
     await expect(materializeMedia('content://media/1')).resolves.toBe('/cache/daak-send/U1/a.mp4');
     expect(native.materialize).toHaveBeenLastCalledWith('content://media/1');
@@ -266,5 +275,53 @@ describe('releaseMedia', () => {
     (native as { releaseMedia?: unknown }).releaseMedia = undefined;
     await expect(releaseMedia(['t'])).resolves.toBeUndefined();
     (native as { releaseMedia?: unknown }).releaseMedia = saved;
+  });
+});
+
+// Task 11: the merged picker of iOS. The native side resolves JSON text, or
+// null on Cancel. A mixed pick holds files and folders together.
+describe('pickFilesOrFolders', () => {
+  const anyMock = native as unknown as { pickFilesOrFolders?: ReturnType<typeof vi.fn> };
+  const json = (files: string[], folders: string[]) => JSON.stringify({ files, folders });
+
+  it('the merged picker handles cancel, empty, files only, folder only, and mixed', async () => {
+    anyMock.pickFilesOrFolders!.mockResolvedValueOnce(null);
+    await expect(pickFilesOrFolders()).resolves.toBeNull();
+    anyMock.pickFilesOrFolders!.mockResolvedValueOnce(undefined);
+    await expect(pickFilesOrFolders()).resolves.toBeNull();
+    anyMock.pickFilesOrFolders!.mockResolvedValueOnce(json([], []));
+    await expect(pickFilesOrFolders()).resolves.toEqual({ files: [], folders: [] });
+    anyMock.pickFilesOrFolders!.mockResolvedValueOnce(json(['/c/F1/a.pdf'], []));
+    await expect(pickFilesOrFolders()).resolves.toEqual({ files: ['/c/F1/a.pdf'], folders: [] });
+    anyMock.pickFilesOrFolders!.mockResolvedValueOnce(json([], ['/c/U1/album']));
+    await expect(pickFilesOrFolders()).resolves.toEqual({ files: [], folders: ['/c/U1/album'] });
+    anyMock.pickFilesOrFolders!.mockResolvedValueOnce(json(['/c/F1/a.pdf'], ['/c/U1/album']));
+    await expect(pickFilesOrFolders()).resolves.toEqual({ files: ['/c/F1/a.pdf'], folders: ['/c/U1/album'] });
+  });
+
+  it('drops an entry that is not a path and refuses text that is not an object', async () => {
+    anyMock.pickFilesOrFolders!.mockResolvedValueOnce(JSON.stringify({ files: ['/a', 7, ''], folders: 'x' }));
+    await expect(pickFilesOrFolders()).resolves.toEqual({ files: ['/a'], folders: [] });
+    anyMock.pickFilesOrFolders!.mockResolvedValueOnce('[1]');
+    await expect(pickFilesOrFolders()).rejects.toThrow('E_PICK');
+    anyMock.pickFilesOrFolders!.mockResolvedValueOnce('not json');
+    await expect(pickFilesOrFolders()).rejects.toThrow('E_PICK');
+  });
+
+  it('maps the copy codes as pickFolder does', async () => {
+    anyMock.pickFilesOrFolders!.mockRejectedValueOnce(Object.assign(new Error('1234'), { code: 'NO_SPACE' }));
+    await expect(pickFilesOrFolders()).rejects.toThrow(new Error('NO_SPACE:1234'));
+    anyMock.pickFilesOrFolders!.mockRejectedValueOnce(Object.assign(new Error('x'), { code: 'NOT_DOWNLOADED' }));
+    await expect(pickFilesOrFolders()).rejects.toThrow(new Error('NOT_DOWNLOADED'));
+  });
+
+  it('rejects where the module has no merged picker (Android)', async () => {
+    const saved = anyMock.pickFilesOrFolders;
+    delete anyMock.pickFilesOrFolders;
+    try {
+      await expect(pickFilesOrFolders()).rejects.toThrow('pickFilesOrFolders is not available on this platform');
+    } finally {
+      anyMock.pickFilesOrFolders = saved;
+    }
   });
 });

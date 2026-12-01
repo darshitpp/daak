@@ -11,7 +11,8 @@
 // the real system-notify module is pulled in LAZILY inside onDesktopNotify,
 // because this file is loaded by vitest under the react-native stub and must
 // not touch a TurboModule at all.
-import type { DaakEvent } from '@daak/core/src/engine/types';
+import type { DaakEvent, InboxEntry } from '@daak/core/src/engine/types';
+import type { NotifyThumbEngine } from '@daak/platform/src/thumbnail';
 import type { NotifyAction } from '@daak/rn-notify/js/actions';
 import type { FailedSendEngine, FailedSendNotice } from '@daak/rn-notify/js/actions';
 // The ONE value import at the top. actions.ts imports nothing at all, so it
@@ -52,8 +53,14 @@ export function applyNotifyAction(action: NotifyAction['id'], host: NotifyHost):
 // taking the full DaakEngine so the test can pass a two-method fake and this
 // file cannot grow a dependency on engine methods it has no business calling.
 // Task 12: the 2 list reads of the failed-send notice (FailedSendEngine).
+// Task 3: `devices` and `listThread` give the notification thumbnail
+// (`notificationThumb` in packages/platform/src/thumbnail.ts).
 export interface NotifyEngine extends FailedSendEngine {
   on(cb: (event: DaakEvent) => void): () => void;
+  devices: NotifyThumbEngine['devices'];
+  listThread(
+    ...args: Parameters<NotifyThumbEngine['listThread']>
+  ): Promise<{ items: Array<Awaited<ReturnType<NotifyThumbEngine['listThread']>>['items'][number] & { group?: { name: string } | null }> }>;
 }
 
 export interface InboxBanner {
@@ -67,11 +74,23 @@ export interface NotifyPrefsLike {
 }
 
 export interface NotifyDeps {
-  post(entry: InboxBanner): Promise<void>;
+  /** `thumbnailPath` is null when the entry has no photo or video thumbnail. */
+  post(entry: InboxBanner, thumbnailPath?: string | null): Promise<void>;
+  /**
+   * The thumbnail of a received photo or video. Always on: no setting exists.
+   * Absent or a rejection posts the banner with no thumbnail.
+   */
+  thumb?(entry: InboxEntry): Promise<string | null>;
   /** The banner of a send that ended in a failure. Absent posts nothing. */
   postFailed?(notice: FailedSendNotice): Promise<void>;
   /** Absent means "arrival on". A rejection also means "arrival on". */
   prefs?(): Promise<NotifyPrefsLike>;
+  /**
+   * The R42p move (src/relocate.ts). It runs after the thumbnail step: a moved
+   * file is outside the makeThumbnail roots. It runs also when the arrival
+   * preference is off. A rejection still posts the banner.
+   */
+  relocate?(entry: InboxEntry): Promise<unknown>;
 }
 
 const PREFS_ON: NotifyPrefsLike = { arrival: true };
@@ -116,9 +135,16 @@ export function notifyInboxEntry(engine: NotifyEngine, deps: NotifyDeps): () => 
     void Promise.resolve()
       .then(async () => {
         const prefs = deps.prefs ? await deps.prefs().catch(() => PREFS_ON) : PREFS_ON;
-        // A preference that is off posts nothing. The inbox keeps the entry.
-        if (!prefs.arrival) return;
-        await deps.post(event.payload);
+        // A preference that is off posts nothing and decodes nothing. The inbox
+        // keeps the entry.
+        const thumb =
+          prefs.arrival && deps.thumb ? await deps.thumb(event.payload).catch(() => null) : null;
+        // Final review 2: the move starts after the thumbnail step, so the
+        // decode reads the path from before the move. The post does not wait
+        // for the move: the banner holds no path that the move changes.
+        const moved = deps.relocate?.(event.payload).catch(() => undefined);
+        if (prefs.arrival) await deps.post(event.payload, thumb);
+        await moved;
       })
       .then(undefined, () => undefined);
   });
@@ -167,7 +193,10 @@ const host: NotifyHost = {
 // module scope. A top-level import throws under the vitest stub (no
 // TurboModuleRegistry) and, in the real app, before the bridge is up. Same lazy
 // shape as the emitter in modules/rn-notify/js/system-notify.ts itself.
-export function onDesktopNotify(): () => void {
+//
+// `relocate` is the R42p move. index.js gives it here, so the move runs in the
+// same handler, after the thumbnail step (see NotifyDeps.relocate).
+export function onDesktopNotify(relocate?: (entry: InboxEntry) => Promise<unknown>): () => void {
   const mod = require('@daak/rn-notify/js/system-notify') as typeof import('@daak/rn-notify/js/system-notify');
   const engine = engineRef;
   if (engine === undefined) {
@@ -176,10 +205,14 @@ export function onDesktopNotify(): () => void {
   // Lazy for the same reason as `mod`: notify-prefs imports securestore, which
   // evaluates a TurboModule getEnforcing at module scope.
   const prefsMod = require('@daak/platform/src/notify-prefs') as typeof import('@daak/platform/src/notify-prefs');
+  // Lazy for the same reason: thumbnail.ts reads a TurboModule in each call.
+  const thumbMod = require('@daak/platform/src/thumbnail') as typeof import('@daak/platform/src/thumbnail');
   const stopEvents = notifyInboxEntry(engine, {
-    post: (entry) => mod.notifyInbox(entry),
+    post: (entry, thumbnailPath) => mod.notifyInbox(entry, { thumbnailPath }),
+    thumb: (entry) => thumbMod.notificationThumb(engine, entry),
     postFailed: (notice) => mod.notifyFailedSend(notice),
     prefs: () => prefsMod.loadNotifyPrefs(),
+    relocate,
   });
   const stopActions = mod.onNotifyAction(({ actionId }) => applyNotifyAction(actionId, host));
   return () => {

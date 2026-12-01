@@ -1,4 +1,13 @@
-import { initialUiState, reduceUiState, type UiAction, type UiState } from './store';
+import React from 'react';
+import { Text } from 'react-native';
+import { act, render, screen } from '@testing-library/react-native';
+import type { DaakEngine, DaakEvent, DeviceInfo } from '@daak/core';
+import { EngineProvider } from '../EngineContext';
+import { fakeEngine } from '../testing/fakeEngine';
+import { ToastProvider } from '../components/Toast';
+import { DashboardScreen } from '../screens/DashboardScreen';
+import { ThreadScreen } from '../screens/ThreadScreen';
+import { deviceStatus, initialUiState, reduceUiState, useDevice, useDevices, useDevicesLoad, type UiAction, type UiState } from './store';
 
 const device = (deviceId: string, name: string) => ({ deviceId, name, addr: '1.2.3.4:40001', online: true });
 const entry = (payloadId: string) => ({ payloadId, transferId: 't', peerDeviceId: 'p', kind: 'text' as const, itemCount: 1, summary: 'msg', receivedAt: 0, savedPaths: [] });
@@ -281,5 +290,224 @@ describe('device presence', () => {
   it('pairing.revoked for a device the store does not know changes nothing', () => {
     const state = stateOf(paired('away'));
     expect(reduceUiState(state, { type: 'pairing.revoked', deviceId: 'zz' }).devices).toEqual(state.devices);
+  });
+});
+
+describe('live device status (UiStateProvider)', () => {
+  const A = 'aa'.repeat(16);
+  const B = 'bb'.repeat(16);
+  const peerA: DeviceInfo = { deviceId: A, name: 'Pixel 9', addr: '', online: true, presence: 'online', paired: true };
+
+  const handlersOf = (engine: DaakEngine) =>
+    (engine as unknown as { __handlers: Set<(e: DaakEvent) => void> }).__handlers;
+  const emit = (engine: DaakEngine, e: DaakEvent) =>
+    act(() => {
+      handlersOf(engine).forEach((h) => h(e));
+    });
+  const flush = () => act(async () => { await Promise.resolve(); });
+
+  function Probe({ id }: { id: string }) {
+    const d = useDevice(id);
+    return <Text testID={`status-${id}`}>{d === undefined ? 'none' : deviceStatus(d)}</Text>;
+  }
+  function Count() {
+    return <Text testID="count">{String(useDevices().length)}</Text>;
+  }
+
+  it('state offline with presence online shows offline', async () => {
+    expect(deviceStatus({ ...peerA, online: false, presence: 'online' })).toBe('offline');
+    expect(deviceStatus({ ...peerA, online: true, presence: 'offline' })).toBe('offline');
+    expect(deviceStatus({ ...peerA, online: true, presence: 'away' })).toBe('away');
+    const unpaired: DeviceInfo = { deviceId: B, name: 'B', addr: '' };
+    expect(deviceStatus(unpaired)).toBe('offline');
+    expect(deviceStatus({ ...unpaired, online: true })).toBe('online');
+    // The same rule through the provider: device.state offline wins.
+    const engine = fakeEngine([peerA]);
+    render(<EngineProvider engine={engine}><Probe id={A} /></EngineProvider>);
+    await flush();
+    expect(screen.getByTestId(`status-${A}`).props.children).toBe('online');
+    emit(engine, { type: 'device.state', deviceId: A, state: 'offline' });
+    expect(screen.getByTestId(`status-${A}`).props.children).toBe('offline');
+  });
+
+  it('an event before the first fetch is applied after it', async () => {
+    const engine = fakeEngine([]);
+    let answer: (v: DeviceInfo[]) => void = () => {};
+    jest.spyOn(engine, 'devices').mockImplementation(() => new Promise<DeviceInfo[]>((r) => { answer = r; }));
+    render(<EngineProvider engine={engine}><Probe id={A} /></EngineProvider>);
+    emit(engine, { type: 'device.state', deviceId: A, state: 'offline' });
+    expect(screen.getByTestId(`status-${A}`).props.children).toBe('none');
+    await act(async () => { answer([peerA]); });
+    expect(screen.getByTestId(`status-${A}`).props.children).toBe('offline');
+  });
+
+  it('an event for an unknown device is ignored', async () => {
+    const engine = fakeEngine([peerA]);
+    render(<EngineProvider engine={engine}><Probe id={A} /><Probe id={B} /><Count /></EngineProvider>);
+    await flush();
+    emit(engine, { type: 'device.state', deviceId: B, state: 'online' });
+    emit(engine, { type: 'device.presence', deviceId: B, presence: 'online' });
+    await flush();
+    expect(screen.getByTestId(`status-${B}`).props.children).toBe('none');
+    expect(screen.getByTestId('count').props.children).toBe('1');
+    expect(screen.getByTestId(`status-${A}`).props.children).toBe('online');
+  });
+
+  it('unsubscribes once on unmount', async () => {
+    const engine = fakeEngine([peerA]);
+    const real = engine.on.bind(engine);
+    const off = jest.fn();
+    jest.spyOn(engine, 'on').mockImplementation((cb) => {
+      const undo = real(cb);
+      return () => { off(); undo(); };
+    });
+    const view = render(<EngineProvider engine={engine}><Probe id={A} /><Count /></EngineProvider>);
+    await flush();
+    expect(handlersOf(engine).size).toBe(1);
+    view.unmount();
+    expect(off).toHaveBeenCalledTimes(1);
+    expect(handlersOf(engine).size).toBe(0);
+  });
+
+  it('engine.on count does not grow with the number of screens', async () => {
+    const count = async (screens: number) => {
+      const engine = fakeEngine([peerA]);
+      const on = jest.spyOn(engine, 'on');
+      const view = render(
+        <EngineProvider engine={engine}>
+          {Array.from({ length: screens }, (_, i) => <Probe key={i} id={A} />)}
+          <Count />
+        </EngineProvider>,
+      );
+      await flush();
+      const calls = on.mock.calls.length;
+      view.unmount();
+      return calls;
+    };
+    expect(await count(1)).toBe(1);
+    expect(await count(5)).toBe(1);
+  });
+
+  function Load() {
+    const { loaded, error } = useDevicesLoad();
+    return <Text testID="load">{`${loaded ? 'loaded' : 'waiting'}:${error}`}</Text>;
+  }
+
+  it('a failed first read is retried and loads the devices with no event', async () => {
+    jest.useFakeTimers();
+    try {
+      const engine = fakeEngine([peerA]);
+      const devices = jest.spyOn(engine, 'devices').mockRejectedValueOnce(new Error('engine not started'));
+      render(<EngineProvider engine={engine}><Probe id={A} /><Load /></EngineProvider>);
+      await flush();
+      expect(screen.getByTestId('load').props.children).toBe('waiting:engine not started');
+      expect(screen.getByTestId(`status-${A}`).props.children).toBe('none');
+      await act(async () => { jest.advanceTimersByTime(1000); });
+      expect(devices).toHaveBeenCalledTimes(2);
+      expect(screen.getByTestId('load').props.children).toBe('loaded:');
+      expect(screen.getByTestId(`status-${A}`).props.children).toBe('online');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  const tick = async (seconds: number) => {
+    for (let i = 0; i < seconds; i += 1) await act(async () => { jest.advanceTimersByTime(1000); });
+  };
+
+  // Renamed from 'the retry stops after the last try and keeps the error'.
+  // The retry no longer stops. It slows down, because the first launch can
+  // start the engine minutes after the store mounts.
+  it('after 10 tries the retry slows to every 5 s and keeps the error', async () => {
+    jest.useFakeTimers();
+    try {
+      const engine = fakeEngine([peerA]);
+      const devices = jest.spyOn(engine, 'devices').mockRejectedValue(new Error('engine not started'));
+      const view = render(<EngineProvider engine={engine}><Load /></EngineProvider>);
+      await flush();
+      // Reads 2 to 10 come 1 s apart.
+      await tick(9);
+      expect(devices).toHaveBeenCalledTimes(10);
+      // Read 11 comes 5 s after read 10, not 1 s.
+      await tick(4);
+      expect(devices).toHaveBeenCalledTimes(10);
+      await tick(1);
+      expect(devices).toHaveBeenCalledTimes(11);
+      await tick(5);
+      expect(devices).toHaveBeenCalledTimes(12);
+      expect(screen.getByTestId('load').props.children).toBe('waiting:engine not started');
+      // An event-driven read still works in the slow phase.
+      devices.mockResolvedValue([peerA]);
+      emit(engine, { type: 'pairing.done', deviceId: A });
+      await flush();
+      expect(screen.getByTestId('load').props.children).toBe('loaded:');
+      view.unmount();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('a read that resolves after 12 rejections loads the devices with no event', async () => {
+    jest.useFakeTimers();
+    try {
+      const engine = fakeEngine([peerA]);
+      const devices = jest.spyOn(engine, 'devices');
+      for (let i = 0; i < 12; i += 1) devices.mockRejectedValueOnce(new Error('engine not started'));
+      render(<EngineProvider engine={engine}><Probe id={A} /><Load /></EngineProvider>);
+      await flush();
+      // 9 reads at 1 s, then reads 11, 12, and 13 at 5 s: read 13 is at 24 s.
+      await tick(30);
+      expect(devices).toHaveBeenCalledTimes(13);
+      expect(screen.getByTestId('load').props.children).toBe('loaded:');
+      expect(screen.getByTestId(`status-${A}`).props.children).toBe('online');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('unmount stops the retry in the 1 s phase and in the 5 s phase', async () => {
+    jest.useFakeTimers();
+    try {
+      const fast = fakeEngine([peerA]);
+      const fastReads = jest.spyOn(fast, 'devices').mockRejectedValue(new Error('engine not started'));
+      const first = render(<EngineProvider engine={fast}><Load /></EngineProvider>);
+      await flush();
+      expect(fastReads).toHaveBeenCalledTimes(1);
+      first.unmount();
+      await tick(30);
+      expect(fastReads).toHaveBeenCalledTimes(1);
+
+      const slow = fakeEngine([peerA]);
+      const slowReads = jest.spyOn(slow, 'devices').mockRejectedValue(new Error('engine not started'));
+      const second = render(<EngineProvider engine={slow}><Load /></EngineProvider>);
+      await flush();
+      await tick(9);
+      expect(slowReads).toHaveBeenCalledTimes(10);
+      second.unmount();
+      await tick(30);
+      expect(slowReads).toHaveBeenCalledTimes(10);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('one event changes Dashboard and Thread together', async () => {
+    const engine = fakeEngine([peerA]);
+    // The mount helper: both screens under one provider and one fake engine.
+    render(
+      <EngineProvider engine={engine}>
+        <ToastProvider>
+          <DashboardScreen onOpenThread={() => {}} />
+          <ThreadScreen peerDeviceId={A} onBack={() => {}} />
+        </ToastProvider>
+      </EngineProvider>,
+    );
+    await screen.findByTestId('open-' + A);
+    expect((await screen.findAllByText('Pixel 9')).length).toBeGreaterThanOrEqual(2);
+    await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
+    expect(screen.queryAllByText('Not on this network')).toHaveLength(0);
+    emit(engine, { type: 'device.state', deviceId: A, state: 'offline' });
+    // No timer runs: the store applies the event at once on both screens.
+    expect(screen.getAllByText('Not on this network')).toHaveLength(2);
   });
 });

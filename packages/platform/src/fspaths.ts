@@ -1,4 +1,5 @@
 import NativeDaakFsPaths from '@daak/rn-fspaths';
+import { thumbnailThenDiscard } from './thumbnail';
 
 /**
  * Every path this returns is inside the app sandbox. The engine's data dir is
@@ -495,14 +496,30 @@ export async function fileSizes(paths: string[]): Promise<(number | null)[]> {
   }
 }
 
+/** One file below a picked folder: the path relative to the folder, and the size. */
+export type FolderEntry = { path: string; size: number };
+/** The folder count and size. `list` is absent when an old native build gives none. */
+export type FolderStats = { files: number; bytes: number; list?: FolderEntry[] };
+
+/** A relative path with `/` separators: no leading `/`, and no empty, `.`, or `..` part. */
+const cleanEntry = (e: FolderEntry): boolean =>
+  typeof e?.path === 'string' &&
+  e.path.split('/').every((p) => p !== '' && p !== '.' && p !== '..') &&
+  typeof e.size === 'number' && Number.isFinite(e.size) && e.size >= 0;
+
 /**
- * The file count and total bytes of a folder tree. Resolves `null` when the
- * native call rejects or is absent, so the review sheet shows a name and no
- * total instead of an error.
+ * The file count, the total bytes, and the file list of a folder tree.
+ * Resolves `null` when the native call rejects or is absent, so the review
+ * sheet shows a name and no total instead of an error. A list entry that is
+ * not a clean relative path is dropped.
  */
-export async function folderStats(path: string): Promise<{ files: number; bytes: number } | null> {
+export async function folderStats(path: string): Promise<FolderStats | null> {
   try {
-    return (await NativeDaakFsPaths.folderStats?.(path)) ?? null;
+    const got = await NativeDaakFsPaths.folderStats?.(path);
+    if (!got) return null;
+    const stats: FolderStats = { files: got.files, bytes: got.bytes };
+    if (Array.isArray(got.list)) stats.list = got.list.filter(cleanEntry);
+    return stats;
   } catch {
     return null;
   }
@@ -522,13 +539,17 @@ export async function freeBytes(): Promise<number> {
 }
 
 /**
- * Delete the private copy that `pickFolder` made. Never rejects: it is cleanup
+ * Make the thumbnail of the private copy, then delete the copy. The sent item
+ * keeps the copy path as its source path, and the preview asks for a thumbnail
+ * of that path after the copy is gone. Never rejects: it is cleanup
  * and runs from a handler that must not die. A copy that stays is removed by
  * `sweepPickedCopies` at the next start.
  */
 export async function discardPickedCopy(path: string): Promise<void> {
   try {
-    await NativeDaakFsPaths.discardPickedCopy?.(path);
+    await thumbnailThenDiscard(path, async (p) => {
+      await NativeDaakFsPaths.discardPickedCopy?.(p);
+    });
   } catch {
     // The sweep at the next start removes the copy.
   }

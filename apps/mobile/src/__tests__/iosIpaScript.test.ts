@@ -79,6 +79,21 @@ describe('the iOS unsigned .ipa packaging script', () => {
     expect(code).toMatch(/stamp-version\.mjs --check/);
   });
 
+  // Final review B1. The script runs under `set -o pipefail`. An awk that
+  // exits at the first match closes the pipe, and xcodebuild then dies on
+  // SIGPIPE. The pipe fails, and the release stops with no message. The awk
+  // program that reads CODE_SIGN_ENTITLEMENTS must read to the end of input.
+  it('reads the entitlements build setting with an awk that reads to the end', () => {
+    const line = code.split('\n').find((l) => /CODE_SIGN_ENTITLEMENTS/.test(l) && /awk/.test(l));
+    expect(line).toBeDefined();
+    const program = /awk\s+'([^']*)'/.exec(line ?? '')?.[1] ?? '';
+    expect(program).toMatch(/CODE_SIGN_ENTITLEMENTS/);
+    expect(program).not.toMatch(/\bexit\b/);
+    expect(program).toMatch(/!found\s*\{\s*print \$3;\s*found\s*=\s*1\s*\}/);
+    // The empty-value check stays after the read.
+    expect(code).toMatch(/if \[ -z "\$ENT_REL" \]/);
+  });
+
   it('does not sign or notarize, and ships no store lane', () => {
     // The script must not sign the app and must not notarize it. A call to a
     // signing or notarization tool fails, because no credential exists.

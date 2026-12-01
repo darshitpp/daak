@@ -5,6 +5,19 @@
     <!-- Daak is LAN-only: mDNS discovery needs multicast lock/state control. -->
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <!--
+      Album send (rn-share listAlbums and albumRefs). Read access only. The app
+      asks at first use of the album picker, never at launch. API 33 and later
+      use the two media permissions. API 34 adds partial access. Below API 33
+      READ_EXTERNAL_STORAGE gives the read. There is no write permission, no
+      MANAGE_EXTERNAL_STORAGE, and no ACCESS_MEDIA_LOCATION.
+    -->
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
+    <uses-permission
+      android:name="android.permission.READ_EXTERNAL_STORAGE"
+      android:maxSdkVersion="32" />
 
     <!--
       Package visibility, API 30+ (Android 11). Since API 30 an app cannot see

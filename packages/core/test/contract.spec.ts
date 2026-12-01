@@ -615,6 +615,26 @@ describe('InProcessEngine', () => {
     expect(got.items[0].textTruncated).toBe(true);
   });
 
+  it('passes the sourcePath of a sent item through unchanged', async () => {
+    const page = {
+      items: [
+        {
+          transferId: '00'.repeat(16), itemIndex: 1, direction: 'out', type: 'file',
+          name: 'a.jpg', size: 1, text: null, state: 'done', destPath: null,
+          sourcePath: '/stage/a.jpg', at: 1, transferState: 'done', error: null, group: null,
+        },
+      ],
+      olderCursor: null,
+    };
+    const engine = new InProcessEngine(
+      fakeNative({ listThread: async () => JSON.stringify(page) }),
+      () => () => {},
+    );
+    const got = await engine.listThread('00'.repeat(16));
+    expect(got.items[0].sourcePath).toBe('/stage/a.jpg');
+    expect(got.items[0].destPath).toBeNull();
+  });
+
   it('passes the folder group through unchanged', async () => {
     const page = {
       items: [

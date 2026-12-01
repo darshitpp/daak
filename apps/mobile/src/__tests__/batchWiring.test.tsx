@@ -35,6 +35,8 @@ jest.mock('@daak/platform', () => {
     notifyFailedSend: jest.fn(async () => {}),
     startTransferForeground: jest.fn(async () => {}),
     stopTransferForeground: jest.fn(async () => {}),
+    updateTransferForeground: jest.fn(),
+    finishTransferForeground: jest.fn(),
     routeInboxEntry: jest.fn(async () => {}),
     relocateReceivedFiles: jest.fn(async () => undefined),
     realReceiveDeps: { clipboard: { setString: jest.fn(async () => true) } },
@@ -49,6 +51,7 @@ jest.mock('@daak/platform', () => {
     pickFiles: jest.fn(async () => []),
     pickFolder: jest.fn(async () => null),
     DEFAULT_ITEM_BYTES: 50 * 1024 ** 2,
+    ALBUM_SEND: { maxItems: 8, skipFailed: true },
   };
 });
 
@@ -139,6 +142,13 @@ describe('the batch driver wiring', () => {
     const refs = [{ token: 't1', name: 'a.jpg', size: 10 }];
     await attachedMedia.startLarge?.(A, refs);
     expect(driver().start).toHaveBeenCalledWith(A, refs);
+  });
+
+  it('an album startLarge gives the album options to driver.start', async () => {
+    await startEngine();
+    const refs = [{ token: 't1', name: 'a.jpg', size: 10 }];
+    await attachedMedia.startLarge?.(A, refs, { album: true });
+    expect(driver().start).toHaveBeenCalledWith(A, refs, { maxItems: 8, skipFailed: true });
   });
 
   it('fits counts twice the size on Android, because staging copies each file', async () => {

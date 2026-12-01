@@ -1,5 +1,8 @@
+import React from 'react';
+import { render, screen } from '@testing-library/react-native';
 import type { ThreadItem } from '@daak/core';
 import { threadItem } from '../testing/threadFixtures';
+import { PillBubble } from '../components/FolderBubble';
 import {
   folderPlaces,
   folderState,
@@ -7,8 +10,14 @@ import {
   folderTree,
   groupThread,
   isLibraryPath,
+  pathsToThreadItems,
+  rowKey,
+  rowTransferId,
   savedLine,
   type FolderRow,
+  type TreeNode,
+  type PillRow,
+  type Row,
 } from './thread-groups';
 
 const T1 = 'aa'.repeat(16);
@@ -108,6 +117,18 @@ describe('folderState', () => {
     expect(folderState([child('a', { ...out('canceled'), state: 'failed' })])).toBe('stopped');
   });
 
+  // Task 3: the engine writes `active` on the sender row. An outgoing child has
+  // no item row, so it reads `pending`, and the transfer state decides.
+  it('an outgoing group with an active transfer shows sending', () => {
+    const out = { direction: 'out' as const, transferState: 'active', state: 'pending' as const };
+    expect(folderState([child('a', out), child('b', out)])).toBe('sending');
+  });
+
+  it('with queued it shows waiting', () => {
+    const out = { direction: 'out' as const, transferState: 'queued', state: 'pending' as const };
+    expect(folderState([child('a', out), child('b', out)])).toBe('waiting');
+  });
+
   // The engine derives `receiving` for an inbound row with no item row, but a
   // `pending` inbound row is not "waiting to send".
   it('calls an inbound pending child receiving', () => {
@@ -128,6 +149,56 @@ describe('folderTree', () => {
     const deeper = sub.children[0];
     if (deeper.kind !== 'dir') throw new Error('deeper is not a dir');
     expect(deeper.children).toEqual([{ kind: 'file', item: deep }]);
+  });
+});
+
+/** The names, rels, and sizes of a tree, without the item fields that the adapter cannot know. */
+const shape = (nodes: TreeNode[]): unknown[] =>
+  nodes.map((n) => (n.kind === 'dir' ? { dir: n.name, children: shape(n.children) } : { rel: n.item.group?.rel, name: n.item.name, size: n.item.size }));
+
+describe('pathsToThreadItems', () => {
+  it('the adapter and folderTree give the same tree', () => {
+    const rels = ['b/two.png', 'top.txt', 'a/x/one.mov', 'a/three.pdf'];
+    const items = rels.map((rel, i) => child(rel, { itemIndex: i }));
+    const paths = rels.map((rel) => ({ path: rel, size: 1000 }));
+    const fromItems = folderTree(items);
+    const fromPaths = folderTree(pathsToThreadItems(paths));
+    expect(shape(fromPaths)).toEqual(shape(fromItems));
+    expect(shape(fromPaths)).toEqual([
+      { dir: 'a', children: [{ rel: 'a/three.pdf', name: 'three.pdf', size: 1000 }, { dir: 'x', children: [{ rel: 'a/x/one.mov', name: 'one.mov', size: 1000 }] }] },
+      { dir: 'b', children: [{ rel: 'b/two.png', name: 'two.png', size: 1000 }] },
+      { rel: 'top.txt', name: 'top.txt', size: 1000 },
+    ]);
+  });
+
+  it('deep nesting', () => {
+    const rel = `${Array.from({ length: 10 }, (_, i) => `d${i}`).join('/')}/leaf.txt`;
+    let level = folderTree(pathsToThreadItems([{ path: rel, size: 5 }]));
+    for (let i = 0; i < 10; i += 1) {
+      const n = level[0];
+      if (n.kind !== 'dir') throw new Error(`level ${i} is not a dir`);
+      expect(n.name).toBe(`d${i}`);
+      level = n.children;
+    }
+    expect(level).toHaveLength(1);
+    expect(level[0].kind === 'file' && level[0].item.name).toBe('leaf.txt');
+  });
+
+  it('a Unicode path', () => {
+    const rels = ['фото/日本語 ✓.jpg', 'фото/émoji 😀.png'];
+    const tree = folderTree(pathsToThreadItems(rels.map((path) => ({ path, size: 1 }))));
+    expect(shape(tree)).toEqual(shape(folderTree(rels.map((rel, i) => child(rel, { itemIndex: i, size: 1 })))));
+    const dir = tree[0];
+    if (dir.kind !== 'dir') throw new Error('not a dir');
+    expect(dir.name).toBe('фото');
+    expect(dir.children.map((n) => n.kind === 'file' && n.item.name)).toEqual(['émoji 😀.png', '日本語 ✓.jpg']);
+  });
+
+  it('a folder root gives each item its full path', () => {
+    const [item] = pathsToThreadItems([{ path: 'sub/a.jpg', size: 7 }], '/copies/album');
+    expect(item.destPath).toBe('/copies/album/sub/a.jpg');
+    expect(item.group?.rel).toBe('sub/a.jpg');
+    expect(item.direction).toBe('out');
   });
 });
 
@@ -202,5 +273,120 @@ describe('folderStateWord', () => {
     expect(folderStateWord(f)).toBe('Receiving 0 of 3');
     expect(folderStateWord(f, 2)).toBe('Receiving 2 of 3');
     expect(folderStateWord(f, 0)).toBe('Receiving 0 of 3');
+  });
+});
+
+// Task 8: one send of more than 3 loose files is one selection. It shows one pill.
+describe('groupThread pill', () => {
+  const T3 = 'dd'.repeat(16);
+  const file = (i: number, p: Partial<ThreadItem> = {}): ThreadItem =>
+    threadItem({ transferId: T2, itemIndex: i, type: 'file', text: null, name: `f${i}.jpg`, size: 1024, destPath: `/d/f${i}.jpg`, ...p });
+  const pillOf = (rows: Row[], i: number): PillRow => {
+    const r = rows[i];
+    if (r.kind !== 'pill') throw new Error(`row ${i} is not a pill`);
+    return r;
+  };
+  const mountPill = (row: PillRow) => render(<PillBubble row={row} open={false} onToggle={() => {}} />);
+
+  it('3 loose items give plain rows', () => {
+    const rows = groupThread([file(0), file(1), file(2)]);
+    expect(rows.map((r) => r.kind)).toEqual(['item', 'item', 'item']);
+  });
+
+  it('4 loose items give one pill', () => {
+    const rows = groupThread([file(0), file(1), file(2), file(3)]);
+    expect(rows).toHaveLength(1);
+    const p = pillOf(rows, 0);
+    expect(p.transferId).toBe(T2);
+    expect(p.items.map((i) => i.itemIndex)).toEqual([0, 1, 2, 3]);
+    expect(p.bytes).toBe(4096);
+    expect(p.failed).toBe(0);
+    expect(p.direction).toBe('in');
+  });
+
+  it('two transfers do not merge', () => {
+    // 2 files of each of 2 sends: 4 files, but no send has more than 3.
+    const split = groupThread([file(0), file(1), file(2, { transferId: T3 }), file(3, { transferId: T3 })]);
+    expect(split.map((r) => r.kind)).toEqual(['item', 'item', 'item', 'item']);
+    const two = groupThread([0, 1, 2, 3].map((i) => file(i)).concat([0, 1, 2, 3].map((i) => file(i, { transferId: T3 }))));
+    expect(two).toHaveLength(2);
+    expect(pillOf(two, 0).transferId).toBe(T2);
+    expect(pillOf(two, 1).transferId).toBe(T3);
+    expect(rowKey(two[0])).not.toBe(rowKey(two[1]));
+  });
+
+  it('a batch and a folder keep their rows', () => {
+    // A folder of 5 files stays one folder row. It does not become a pill.
+    const kids = ['a', 'b', 'c', 'd', 'e'].map((n, i) => child(n, { itemIndex: i }, 'album', 5, 5000));
+    const rows = groupThread(kids);
+    expect(rows.map((r) => r.kind)).toEqual(['folder']);
+    expect(folderOf(rows, 0).children).toHaveLength(5);
+  });
+
+  it('a failed item raises the failed count', () => {
+    const rows = groupThread([file(0), file(1, { state: 'failed' }), file(2), file(3)]);
+    const p = pillOf(rows, 0);
+    expect(p.failed).toBe(1);
+    expect(p.state).toBe('failed');
+    mountPill(p);
+    expect(screen.getByText('1 of 4 did not arrive')).toBeTruthy();
+    const out = { direction: 'out' as const, transferState: 'failed' };
+    const sent = pillOf(groupThread([0, 1, 2, 3].map((i) => file(i, { ...out, state: i < 2 ? 'failed' : 'done' }))), 0);
+    // An outbound transfer that failed makes each item read as failed.
+    expect(sent.failed).toBe(4);
+  });
+
+  it('a transfer with a cut item list (truncated) still makes a pill and shows the loaded count', () => {
+    const rows = groupThread([0, 1, 2, 3, 4].map((i) => file(i, { truncated: true })));
+    const p = pillOf(rows, 0);
+    expect(p.items).toHaveLength(5);
+    mountPill(p);
+    expect(screen.getByText('5 files · 5.0 KB')).toBeTruthy();
+    expect(screen.getByLabelText(/^5 files, 5\.0 KB/)).toBeTruthy();
+  });
+
+  it('the pill label uses the plural rule: "1 file" and "N files"', () => {
+    const p = pillOf(groupThread([0, 1, 2, 3].map((i) => file(i))), 0);
+    mountPill({ ...p, items: p.items.slice(0, 1), bytes: 1024 });
+    expect(screen.getByText('1 file · 1.0 KB')).toBeTruthy();
+    expect(screen.getByLabelText(/^1 file, 1\.0 KB/)).toBeTruthy();
+  });
+
+  it('a pill with no known size has no trailing dot in its title', () => {
+    const p = pillOf(groupThread([0, 1, 2, 3].map((i) => file(i, { size: 0 }))), 0);
+    mountPill({ ...p, bytes: 0 });
+    expect(screen.getByText('4 files')).toBeTruthy();
+    expect(screen.queryByText(/·/)).toBeNull();
+  });
+
+  it('a mixed transfer of loose files and a folder counts only the loose files', () => {
+    const kids = ['a', 'b', 'c'].map((n, i) => child(n, { transferId: T2, itemIndex: 10 + i }, 'album', 3, 3000));
+    const note = threadItem({ transferId: T2, itemIndex: 20, text: 'note' });
+    const rows = groupThread([file(0), kids[0], file(1), kids[1], file(2), kids[2], file(3), note]);
+    expect(rows.map((r) => r.kind)).toEqual(['pill', 'folder', 'item']);
+    expect(pillOf(rows, 0).items.map((i) => i.itemIndex)).toEqual([0, 1, 2, 3]);
+    expect(pillOf(rows, 0).bytes).toBe(4096);
+    expect(folderOf(rows, 1).children).toHaveLength(3);
+    // 3 loose files and a folder of 3: no pill.
+    const few = groupThread([file(0), kids[0], file(1), kids[1], file(2), kids[2]]);
+    expect(few.map((r) => r.kind)).toEqual(['item', 'folder', 'item', 'item']);
+  });
+
+  it('rowKey is exhaustive', () => {
+    // A Row kind that has no entry here is a type error: the record needs every kind.
+    const one: Record<Row['kind'], Row> = {
+      item: { kind: 'item', item: file(0) },
+      folder: folderOf(groupThread([child('a')]), 0),
+      pill: pillOf(groupThread([0, 1, 2, 3].map((i) => file(i))), 0),
+    };
+    expect(rowKey(one.item)).toBe(`${T2}:0`);
+    expect(rowKey(one.folder)).toBe(`folder:${T1}:album`);
+    expect(rowKey(one.pill)).toBe(`pill:${T2}`);
+    expect(Object.values(one).map(rowTransferId)).toEqual([T2, T1, T2]);
+    // A kind that Row does not have fails the type check and throws at run time.
+    // @ts-expect-error 'other' is not a Row kind
+    const bad: Row = { kind: 'other' };
+    expect(() => rowKey(bad)).toThrow();
+    expect(() => rowTransferId(bad)).toThrow();
   });
 });

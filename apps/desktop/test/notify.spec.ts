@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { planNotifyAction, applyNotifyAction, notifyInboxEntry } from '../src/notify';
 import type { NotifyEngine, NotifyHost } from '../src/notify';
 import type { DaakEvent, InboxEntry } from '@daak/core/src/engine/types';
+import { notificationThumb } from '@daak/platform/src/thumbnail';
 
 // The host records instead of doing. Nothing here touches AppKit, NativeModules
 // or the DaakSystemNotify TurboModule: the decision (planNotifyAction) is a pure
@@ -39,6 +40,7 @@ function entry(fields: Partial<InboxEntry> = {}): InboxEntry {
 // The 2 list reads that the failed-send notice makes. These tests send no
 // transfer.failed, so the lists stay empty.
 const NO_ROWS = {
+  devices: async () => [],
   listTransfers: async () => [],
   listThread: async () => ({ items: [] }),
 };
@@ -234,7 +236,10 @@ describe('notifyInboxEntry failed send', () => {
         return () => {};
       },
       listTransfers: async () => [{ transferId: TID, peerDeviceId: PEER, direction, itemCount: 1, updatedAt: at.updatedAt }],
-      listThread: async () => ({ items: [{ transferId: TID, type: 'file' as const, name: 'report.pdf', group: null }] }),
+      listThread: async () => ({
+        items: [{ transferId: TID, type: 'file' as const, name: 'report.pdf', group: null, state: 'done' as const, destPath: null }],
+      }),
+      devices: async () => [],
     };
     return { engine, at, emit: (e: DaakEvent) => handler?.(e) };
   }
@@ -282,5 +287,138 @@ describe('notifyInboxEntry failed send', () => {
     notifyInboxEntry(engine, { post: async () => {}, postFailed: () => Promise.reject(new Error('no centre')) });
     expect(() => emit({ type: 'transfer.failed', transferId: TID, error: 'gone' })).not.toThrow();
     await flush();
+  });
+});
+
+// Task 3: the macOS banner carries a thumbnail of a received photo. It is
+// always on: no setting exists. `deps.thumb` gives the path.
+describe('the desktop banner thumbnail', () => {
+  const T = 'aa'.repeat(16);
+  const P = '0a1b2c3d4e5f60718293a4b5c6d7e8f9';
+  function fake(items: Array<{ type: 'text' | 'file'; name: string | null; destPath: string | null }>) {
+    let handler: ((e: DaakEvent) => void) | undefined;
+    const engine: NotifyEngine = {
+      ...NO_ROWS,
+      devices: async () => [{ deviceId: P, name: 'peer', addr: '', paired: true }],
+      listThread: async () => ({
+        olderCursor: null,
+        items: items.map((i, n) => ({
+          transferId: T, itemIndex: n, direction: 'in' as const, size: 1, text: null, state: 'done' as const,
+          at: 1, transferState: 'done', error: null, group: null, ...i,
+        })),
+      }),
+      on(cb) {
+        handler = cb;
+        return () => {};
+      },
+    };
+    return { engine, emit: (e: InboxEntry) => handler?.({ type: 'inbox.received', payload: e }) };
+  }
+  const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+  it('notifyInbox gets thumbnailPath for a received photo and none for a text', async () => {
+    const make = async (p: string) => `file:///caches/thumbs/${p.length}.jpg`;
+    for (const [items, want] of [
+      [[{ type: 'file' as const, name: 'IMG_1.jpg', destPath: '/docs/daak/downloads/IMG_1.jpg' }], 'file:///caches/thumbs/30.jpg'],
+      [[{ type: 'text' as const, name: null, destPath: null }], null],
+    ] as const) {
+      const { engine, emit } = fake([...items]);
+      const posted: Array<string | null | undefined> = [];
+      notifyInboxEntry(engine, {
+        post: async (_entry, thumbnailPath) => { posted.push(thumbnailPath); },
+        thumb: (e) => notificationThumb(engine, e, make, async () => {}),
+      });
+      emit(entry({ transferId: T, peerDeviceId: P }));
+      await flush();
+      expect(posted).toEqual([want]);
+    }
+  });
+
+  it('a thumb reader that rejects still posts the banner with no thumbnail', async () => {
+    const { engine, emit } = fake([]);
+    const posted: Array<string | null | undefined> = [];
+    notifyInboxEntry(engine, {
+      post: async (_entry, thumbnailPath) => { posted.push(thumbnailPath); },
+      thumb: () => Promise.reject(new Error('x')),
+    });
+    emit(entry());
+    await flush();
+    expect(posted).toEqual([null]);
+  });
+
+  // Final review 2: the R42p move takes a file out of daak/downloads, and a
+  // path outside the makeThumbnail roots gives no thumbnail. So the move runs
+  // after the thumbnail step, in the same handler.
+  it('the move runs after the thumbnail, and the decode gets the path from before the move', async () => {
+    const PRE = '/docs/daak/downloads/IMG_1.jpg';
+    const { engine, emit } = fake([{ type: 'file', name: 'IMG_1.jpg', destPath: PRE }]);
+    const order: string[] = [];
+    const decoded: string[] = [];
+    const posted: Array<string | null | undefined> = [];
+    const make = async (p: string) => {
+      decoded.push(p);
+      await flush();
+      order.push('thumb');
+      return 'file:///caches/thumbs/x.jpg';
+    };
+    notifyInboxEntry(engine, {
+      post: async (_entry, thumbnailPath) => { posted.push(thumbnailPath); },
+      thumb: (e) => notificationThumb(engine, e, make, async () => {}),
+      relocate: async () => { order.push('move'); },
+    });
+    emit(entry({ transferId: T, peerDeviceId: P }));
+    await flush();
+    await flush();
+    expect(decoded).toEqual([PRE]);
+    expect(order).toEqual(['thumb', 'move']);
+    expect(posted).toEqual(['file:///caches/thumbs/x.jpg']);
+  });
+
+  it('the move runs when the arrival preference is off, and no decode runs', async () => {
+    const { engine, emit } = fake([{ type: 'file', name: 'IMG_1.jpg', destPath: '/docs/daak/downloads/IMG_1.jpg' }]);
+    const moved: string[] = [];
+    let thumbs = 0;
+    const posted: string[] = [];
+    notifyInboxEntry(engine, {
+      post: async (e) => { posted.push(e.payloadId); },
+      thumb: async () => { thumbs += 1; return null; },
+      relocate: async (e) => { moved.push(e.payloadId); },
+      prefs: async () => ({ arrival: false }),
+    });
+    emit(entry());
+    await flush();
+    expect(moved).toEqual(['p1']);
+    expect(thumbs).toBe(0);
+    expect(posted).toEqual([]);
+  });
+
+  it('a move that rejects still posts the banner', async () => {
+    const { engine, emit } = fake([]);
+    const posted: string[] = [];
+    notifyInboxEntry(engine, {
+      post: async (e) => { posted.push(e.payloadId); },
+      relocate: () => Promise.reject(new Error('disk')),
+    });
+    emit(entry());
+    await flush();
+    expect(posted).toEqual(['p1']);
+  });
+
+  it('index.js gives the move to onDesktopNotify and opens no second subscription for it', async () => {
+    const { readFileSync } = await import('node:fs');
+    const { join } = await import('node:path');
+    const index = readFileSync(join(__dirname, '..', 'index.js'), 'utf8');
+    expect(index).toContain('onDesktopNotify((entry) => relocateInboxEntry(engine, entry));');
+    expect(index).not.toContain('relocateInboxFiles');
+    const relocate = readFileSync(join(__dirname, '..', 'src', 'relocate.ts'), 'utf8');
+    expect(relocate).not.toContain('engine.on(');
+  });
+
+  it('the real wiring passes the thumbnail to notifyInbox', async () => {
+    const { readFileSync } = await import('node:fs');
+    const { join } = await import('node:path');
+    const src = readFileSync(join(__dirname, '..', 'src', 'notify.ts'), 'utf8');
+    expect(src).toContain('post: (entry, thumbnailPath) => mod.notifyInbox(entry, { thumbnailPath }),');
+    expect(src).toContain('thumb: (entry) => thumbMod.notificationThumb(engine, entry),');
   });
 });

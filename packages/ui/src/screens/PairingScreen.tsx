@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, type PressableStateCallbackType, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import type { CodePairingStatus } from '@daak/core';
 import { QrView } from '../components/QrView';
@@ -95,6 +95,28 @@ const s = StyleSheet.create({
  * The number is grouped by `formatSas`. The sentence in the expander uses the
  * same grouped text as the big number.
  */
+function PairingFooter({
+  role,
+  onConfirm,
+  onReject,
+}: {
+  role: 'host' | 'join';
+  onConfirm?: () => void;
+  onReject?: () => void;
+}) {
+  return (
+    <View style={ui.footer} testID="pairing-footer">
+      <Text style={ui.hint}>
+        {role === 'host'
+          ? 'Last step. Read this number to the other person. Wait for them to tap They match, then tap They match here.'
+          : 'Last step. If both screens show this number, tap They match.'}
+      </Text>
+      {onConfirm ? <Btn variant="primary" block testID="confirm" label="They match" onPress={onConfirm} /> : null}
+      {onReject ? <Btn variant="quiet" block testID="reject" label="Does not match" onPress={onReject} /> : null}
+    </View>
+  );
+}
+
 export function PairingScreen({
   role,
   qrUri,
@@ -103,6 +125,7 @@ export function PairingScreen({
   onConfirm,
   onReject,
   embedded = false,
+  onFooter,
   busy,
   error,
   onRetry,
@@ -138,6 +161,12 @@ export function PairingScreen({
    * already drawing both. Only the frame is suppressed. The content is the same.
    */
   embedded?: boolean;
+  /**
+   * An embedded host that pins its own actions slot passes this. The screen
+   * then gives the footer to the host, and draws none itself. The host must
+   * draw the node it gets. The screen passes null when no footer shows.
+   */
+  onFooter?: (footer: React.ReactNode) => void;
   /** host: the QR is being made. join: the scanned code is being read. */
   busy?: 'making' | 'reading';
   /** The real message of the last failure. */
@@ -446,12 +475,6 @@ export function PairingScreen({
           ) : null}
         </View>
       ) : null}
-      {sas && onConfirm ? (
-        <Btn variant="primary" block testID="confirm" label="They match" onPress={onConfirm} />
-      ) : null}
-      {sas && onReject ? (
-        <Btn variant="quiet" block testID="reject" label="Does not match" onPress={onReject} />
-      ) : null}
       {error && !showCode ? (
         <View style={ui.stackSm}>
           {/* The host reads no code. Its failure is "could not make the code".
@@ -478,13 +501,50 @@ export function PairingScreen({
       <Text style={ui.hint}>Both devices need to be on the same Wi-Fi.</Text>
     </>
   );
-  if (embedded) return <View style={ui.stack}>{body}</View>;
+  // The footer is out of the scroll area, so a small screen keeps both buttons
+  // in view. It exists only with a check number on screen.
+  const hasConfirm = Boolean(sas && onConfirm);
+  const hasReject = Boolean(sas && onReject);
+  const hasFooter = hasConfirm || hasReject;
+  // A host that pins the footer keeps the node in its own state. The handlers
+  // go through a ref, so the node stays equal between renders and the host
+  // does not render in a loop.
+  const latest = useRef({ onConfirm, onReject });
+  latest.current = { onConfirm, onReject };
+  const pinned = embedded && onFooter !== undefined;
+  const onFooterRef = useRef(onFooter);
+  onFooterRef.current = onFooter;
+  useEffect(() => {
+    if (!pinned) return;
+    onFooterRef.current?.(
+      hasFooter ? (
+        <PairingFooter
+          role={role}
+          onConfirm={hasConfirm ? () => latest.current.onConfirm?.() : undefined}
+          onReject={hasReject ? () => latest.current.onReject?.() : undefined}
+        />
+      ) : null,
+    );
+    return () => onFooterRef.current?.(null);
+  }, [pinned, hasFooter, hasConfirm, hasReject, role]);
+  const footer = hasFooter && !pinned ? <PairingFooter role={role} onConfirm={onConfirm} onReject={onReject} /> : null;
+  if (embedded) {
+    return (
+      <View style={ui.stack}>
+        {body}
+        {footer}
+      </View>
+    );
+  }
   return (
     <View style={ui.screen}>
       <View style={ui.appbar}>
         <Text style={ui.appbarTitle}>Pair a device</Text>
       </View>
-      <ScrollView contentContainerStyle={ui.pad}>{body}</ScrollView>
+      <ScrollView style={ui.fill} contentContainerStyle={ui.pad}>
+        {body}
+      </ScrollView>
+      {footer}
     </View>
   );
 }

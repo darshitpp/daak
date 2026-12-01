@@ -28,5 +28,28 @@
       android:name=".DaakSyncService"
       android:foregroundServiceType="dataSync"
       android:exported="false" />
+
+    <!--
+      The Cancel action of the transfer notification. exported=false: only the
+      explicit, immutable PendingIntent of DaakSyncService reaches it. The
+      intent carries an opaque random token, not the transfer id.
+    -->
+    <receiver
+      android:name=".DaakCancelReceiver"
+      android:exported="false" />
+
+    <!--
+      The Open action of a finished-receive notification (posted by
+      modules/rn-notify). exported=false: only the explicit, immutable
+      PendingIntent of this app reaches it. No UI. It checks the item state and
+      the path, starts ACTION_VIEW with a read-only FileProvider grant, and
+      finishes.
+    -->
+    <activity
+      android:name=".DaakOpenActivity"
+      android:exported="false"
+      android:excludeFromRecents="true"
+      android:noHistory="true"
+      android:theme="@android:style/Theme.Translucent.NoTitleBar" />
   </application>
 </manifest>

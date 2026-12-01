@@ -16,6 +16,7 @@ fn item(text: Option<&str>, outbound: bool) -> ThreadItem {
         text: text.map(str::to_string),
         state: "done".into(),
         dest_path: None,
+        source_path: None,
         at: 123,
         transfer_state: "done".into(),
         error: None,

@@ -60,6 +60,8 @@ type PairingFlowProps = {
   bundle?: string;
   addr?: string;
   embedded?: boolean;
+  /** An embedded host draws the confirm footer in its own pinned slot. */
+  onFooter?: (footer: React.ReactNode) => void;
   onPaired?: () => void;
 };
 
@@ -69,7 +71,7 @@ export function PairingFlow(props: PairingFlowProps = {}) {
   return props.embedded ? <ToastProvider layout="bar">{body}</ToastProvider> : body;
 }
 
-function PairingFlowBody({ bundle, addr, embedded = false, onPaired }: PairingFlowProps) {
+function PairingFlowBody({ bundle, addr, embedded = false, onFooter, onPaired }: PairingFlowProps) {
   const engine = useEngine();
   const toast = useToast();
   const [phase, setPhase] = useState<Phase>({ kind: 'choose' });
@@ -544,6 +546,7 @@ function PairingFlowBody({ bundle, addr, embedded = false, onPaired }: PairingFl
         onConfirm={peerId ? confirm : undefined}
         onReject={peerId ? reject : undefined}
         embedded={embedded}
+        onFooter={onFooter}
         busy={busy ?? undefined}
         error={error || undefined}
         onRetry={phase.kind === 'host' ? startHost : phase.kind === 'join' ? startJoin : undefined}

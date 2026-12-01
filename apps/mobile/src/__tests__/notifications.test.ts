@@ -40,7 +40,12 @@ jest.mock('@daak/platform', () => {
     // Task 10: startEngine also books the first background slot. Absent from
     // this mock the suite dies on an undefined function, not on a behaviour.
     initBackgroundSync: jest.fn(async () => {}),
+    finishTransferForeground: jest.fn(),
     notifyReceived: jest.fn(async () => {}),
+    // Final review 3: the iOS thumbnail gate reads the preference and the App
+    // Group first. Each test that needs another answer sets it.
+    loadNotifyPrefs: jest.fn(async () => ({ arrival: true })),
+    notificationThumbsAvailable: jest.fn(async () => true),
     // R42: the inbox route is reached from the SAME subscription as
     // notifyReceived, so this mock has to answer it or the handler dies.
     routeInboxEntry: jest.fn(async () => {}),
@@ -52,6 +57,11 @@ jest.mock('@daak/platform', () => {
     createBatchDriver: jest.fn(() => ({ start: jest.fn(), onEvent: jest.fn(), retry: jest.fn(), stop: jest.fn(), status: jest.fn(() => null), resume: jest.fn(async () => {}), dispose: jest.fn() })),
   };
 });
+
+// Task 3: the notification thumbnail. The real reader needs the engine and a
+// native decode, so the test gives the answer.
+jest.mock('@daak/platform/src/thumbnail', () => ({ notificationThumb: jest.fn(async () => null) }));
+const thumbModule = jest.mocked(require('@daak/platform/src/thumbnail'));
 
 const platform = jest.mocked(require('@daak/platform'));
 const { engine } = require('../bootstrap') as { engine: DaakEngine };
@@ -93,12 +103,99 @@ describe('startEngine notifications', () => {
     on.mockReturnValue(jest.fn());
     await startEngine();
     on.mock.calls[0][0]({ type: 'inbox.received', payload: entry });
-    // The banner is posted AFTER the download-folder move, so the post is one
-    // async hop behind the event. Let the microtask queue drain.
-    await Promise.resolve();
-    await Promise.resolve();
+    // The banner is posted AFTER the thumbnail gate and the download-folder
+    // move, so the post is some async hops behind the event. Let the queue drain.
+    await new Promise((r) => setTimeout(r, 0));
     // A loose entry has no folder text (Task 12), so the second argument is null.
     expect(platform.notifyReceived).toHaveBeenCalledWith(entry, null);
+  });
+
+  // Task 3: always on. iOS copies the thumbnail to the App Group for the
+  // content extension. It is made BEFORE the move: after a move to Photos the
+  // file is outside the makeThumbnail roots.
+  it('an iOS banner carries the thumbnail of a received photo, made before the move', async () => {
+    const order: string[] = [];
+    thumbModule.notificationThumb.mockImplementationOnce(async () => {
+      order.push('thumb');
+      return 'file:///c/thumbs/0123456789abcdef0123456789abcdef.jpg';
+    });
+    platform.relocateReceivedFiles.mockImplementationOnce(async () => {
+      order.push('move');
+      return undefined;
+    });
+    on.mockReturnValue(jest.fn());
+    await startEngine();
+    on.mock.calls[0][0]({ type: 'inbox.received', payload: entry });
+    await new Promise((r) => setTimeout(r, 0));
+    // The first argument reads through the engine (final review 3: one
+    // devices() read for the thumbnail and the share line).
+    const [reads, given] = thumbModule.notificationThumb.mock.calls[0];
+    expect(given).toBe(entry);
+    const listThread = jest.spyOn(engine, 'listThread');
+    await reads.listThread('d1', { limit: 200 });
+    expect(listThread).toHaveBeenCalledWith('d1', { limit: 200 });
+    listThread.mockRestore();
+    expect(order).toEqual(['thumb', 'move']);
+    expect(platform.notifyReceived).toHaveBeenCalledWith(entry, null, {
+      thumbnailPath: 'file:///c/thumbs/0123456789abcdef0123456789abcdef.jpg',
+    });
+  });
+
+  // Final review 3: "Arrival" off posts no banner. So the decode must not run.
+  it('an iOS receive with the arrival preference off makes no thumbnail, and the move runs', async () => {
+    platform.loadNotifyPrefs.mockResolvedValueOnce({ arrival: false });
+    on.mockReturnValue(jest.fn());
+    await startEngine();
+    on.mock.calls[0][0]({ type: 'inbox.received', payload: entry });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(thumbModule.notificationThumb).not.toHaveBeenCalled();
+    expect(platform.notificationThumbsAvailable).not.toHaveBeenCalled();
+    expect(platform.relocateReceivedFiles).toHaveBeenCalledTimes(1);
+  });
+
+  // Final review 3: the free-team .ipa has no App Group, so the content
+  // extension cannot read a thumbnail. The decode must not run there.
+  it('an iOS build with no App Group makes no thumbnail, and the banner still posts', async () => {
+    platform.notificationThumbsAvailable.mockResolvedValueOnce(false);
+    on.mockReturnValue(jest.fn());
+    await startEngine();
+    on.mock.calls[0][0]({ type: 'inbox.received', payload: entry });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(thumbModule.notificationThumb).not.toHaveBeenCalled();
+    expect(platform.notifyReceived).toHaveBeenCalledWith(entry, null);
+  });
+
+  // Final review 3: the thumbnail and the share line read devices() once.
+  it('a shared iOS entry reads devices once for the thumbnail and the sender name', async () => {
+    const devices = jest.spyOn(engine, 'devices');
+    thumbModule.notificationThumb.mockImplementationOnce(async (reads: { devices(): Promise<unknown> }) => {
+      await reads.devices();
+      return null;
+    });
+    on.mockReturnValue(jest.fn());
+    await startEngine();
+    devices.mockClear();
+    on.mock.calls[0][0]({ type: 'inbox.received', payload: { ...entry, share: 'ab'.repeat(16), batch: '1/2' } });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(thumbModule.notificationThumb).toHaveBeenCalledTimes(1);
+    expect(devices).toHaveBeenCalledTimes(1);
+    devices.mockRestore();
+  });
+
+  it('Android makes no JS thumbnail: the native module decodes savedPaths', async () => {
+    const { Platform } = require('react-native');
+    const os = Platform.OS;
+    Platform.OS = 'android';
+    try {
+      on.mockReturnValue(jest.fn());
+      await startEngine();
+      on.mock.calls[0][0]({ type: 'inbox.received', payload: entry });
+      await new Promise((r) => setTimeout(r, 0));
+      expect(thumbModule.notificationThumb).not.toHaveBeenCalled();
+      expect(platform.notifyReceived).toHaveBeenCalledWith(entry, null);
+    } finally {
+      Platform.OS = os;
+    }
   });
 
   it('ignores every other engine event', async () => {

@@ -1,5 +1,6 @@
 import type { ThreadItem } from '@daak/core';
 import { bubbleKind } from '../components/Bubble';
+import { itemKey } from './thread-merge';
 
 /** The state of a whole folder. The bubble shows one word for it. */
 export type FolderState = 'receiving' | 'sending' | 'waiting' | 'trying' | 'failed' | 'held' | 'stopped' | 'done';
@@ -22,7 +23,64 @@ export type FolderRow = {
   cut: boolean;
 };
 
-export type Row = { kind: 'item'; item: ThreadItem } | FolderRow;
+/** A send of more than this count of loose files shows one pill. */
+export const PILL_MIN = 4;
+
+/**
+ * The loose files of one transfer: one send call made them, so they are one
+ * selection. It takes the place of its first file in the thread.
+ */
+export type PillRow = {
+  kind: 'pill';
+  /** `pill:<transferId>`. A transfer has at most 1 pill. */
+  key: string;
+  transferId: string;
+  direction: 'in' | 'out';
+  /** The loaded files. A cut item list gives fewer than the transfer holds. */
+  items: ThreadItem[];
+  /** The sum of the sizes of `items`. */
+  bytes: number;
+  /** From the transfer state and the item states, not from the first item. */
+  state: FolderState;
+  /** The count of items that read as failed. */
+  failed: number;
+  at: number;
+};
+
+export type Row = { kind: 'item'; item: ThreadItem } | FolderRow | PillRow;
+
+function unknownRow(row: never): never {
+  throw new Error(`unknown row kind: ${(row as { kind?: unknown }).kind}`);
+}
+
+/** The transfer of a row. */
+export function rowTransferId(row: Row): string {
+  switch (row.kind) {
+    case 'item':
+      return row.item.transferId;
+    case 'folder':
+    case 'pill':
+      return row.transferId;
+    default:
+      return unknownRow(row);
+  }
+}
+
+/** The React key of a row. It is unique on the page. */
+export function rowKey(row: Row): string {
+  switch (row.kind) {
+    case 'item':
+      return itemKey(row.item);
+    case 'folder':
+      return `folder:${row.key}`;
+    case 'pill':
+      return row.key;
+    default:
+      return unknownRow(row);
+  }
+}
+
+const isLooseFile = (i: ThreadItem): boolean => i.type === 'file' && (i.group === null || i.group === undefined);
 
 export type TreeNode = { kind: 'dir'; name: string; children: TreeNode[] } | { kind: 'file'; item: ThreadItem };
 
@@ -46,13 +104,40 @@ export function folderState(children: ThreadItem[]): FolderState {
 }
 
 /**
- * Folds the children of each folder into one row. The order stays. A folder
- * row takes the place of its first child.
+ * Folds the children of each folder into one row, and the loose files of a
+ * transfer with more than 3 of them into one pill. The order stays. A folder
+ * row or a pill takes the place of its first item.
  */
 export function groupThread(items: ThreadItem[]): Row[] {
   const rows: Row[] = [];
   const folders = new Map<string, FolderRow>();
+  const loose = new Map<string, number>();
   for (const item of items) {
+    if (isLooseFile(item)) loose.set(item.transferId, (loose.get(item.transferId) ?? 0) + 1);
+  }
+  const pills = new Map<string, PillRow>();
+  for (const item of items) {
+    if (isLooseFile(item) && (loose.get(item.transferId) ?? 0) >= PILL_MIN) {
+      const pill = pills.get(item.transferId);
+      if (pill !== undefined) {
+        pill.items.push(item);
+        continue;
+      }
+      const row: PillRow = {
+        kind: 'pill',
+        key: `pill:${item.transferId}`,
+        transferId: item.transferId,
+        direction: item.direction,
+        items: [item],
+        bytes: 0,
+        state: 'done',
+        failed: 0,
+        at: item.at,
+      };
+      pills.set(item.transferId, row);
+      rows.push(row);
+      continue;
+    }
     const g = item.group;
     if (g === null || g === undefined) {
       rows.push({ kind: 'item', item });
@@ -84,6 +169,11 @@ export function groupThread(items: ThreadItem[]): Row[] {
     f.state = folderState(f.children);
     f.cut = f.children.length < f.files;
   }
+  for (const p of pills.values()) {
+    p.state = folderState(p.items);
+    p.bytes = p.items.reduce((sum, i) => sum + (i.size ?? 0), 0);
+    p.failed = p.items.filter((i) => bubbleKind(i) === 'failed').length;
+  }
   return rows;
 }
 
@@ -109,6 +199,21 @@ export function folderTree(children: ThreadItem[]): TreeNode[] {
     level.push({ kind: 'file', item });
   }
   return root;
+}
+
+/**
+ * The staged files of a folder as minimal sent items, so `folderTree` builds
+ * the tree of the review sheet. `path` is below the folder. `root` is the
+ * folder, so that a row can ask for a thumbnail of the full path.
+ */
+export function pathsToThreadItems(paths: { path: string; size: number }[], root?: string): ThreadItem[] {
+  return paths.map(({ path, size }, itemIndex) => ({
+    transferId: '', itemIndex, direction: 'out', type: 'file', name: path.split('/').pop() ?? path, size, text: null,
+    state: 'pending', destPath: root === undefined ? path : `${root}/${path}`,
+    // A sent item shows its preview from sourcePath. destPath stays for the tree.
+    sourcePath: root === undefined ? path : `${root}/${path}`, at: 0, transferState: 'queued', error: null,
+    group: { name: '', rel: path, files: paths.length, bytes: 0 },
+  }));
 }
 
 /** A path in Photos (iOS) or in the Android media store. Task 10 pins both formats. */
@@ -145,9 +250,12 @@ export function savedLine(places: FolderPlaces | null, library?: string, saveFol
   }
 }
 
+/** `1 file`, `5 files`. The composer pill, the thread pill, and the review sheet use it. */
+export const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
+
 /** `12 files · 34.0 MB`. */
 export function folderSub(row: Pick<FolderRow, 'files'>, size: string): string {
-  return [`${row.files} ${row.files === 1 ? 'file' : 'files'}`, size].filter(Boolean).join(' · ');
+  return [plural(row.files, 'file', 'files'), size].filter(Boolean).join(' · ');
 }
 
 /**

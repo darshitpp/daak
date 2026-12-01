@@ -50,6 +50,21 @@ export interface DesktopNotification {
   title: string;
   body: string;
   actions: NotifyAction[];
+  /**
+   * Optional (Task 13c). A thumbnail from `makeThumbnail`: a path or a
+   * `file://` URL below `<caches>/thumbs`. macos/RNNotify.mm attaches a copy
+   * when the file passes its checks. No caller sets it today, so a banner has
+   * no thumbnail by default.
+   */
+  thumbnailPath?: string;
+}
+
+/**
+ * The notification with a thumbnail, or the same notification when `path` is
+ * absent or empty. A pure function, so the off default is testable.
+ */
+export function withThumbnail(notification: DesktopNotification, path?: string | null): DesktopNotification {
+  return path ? { ...notification, thumbnailPath: path } : notification;
 }
 
 /**
@@ -111,7 +126,10 @@ export function inboxActions(): NotifyAction[] {
 // A folder entry uses the folder text (receivedText). A loose entry keeps the
 // old text.
 export function buildNotification(entry: InboxNotificationEntry): DesktopNotification {
-  const unit = entry.itemCount === 1 ? 'item' : 'items';
+  // A saved path for each item proves that each item is a file
+  // (notifications.html: "Received 240 files"). Else the count can hold a text.
+  const allFiles = (entry.savedPaths?.length ?? -1) === entry.itemCount;
+  const unit = allFiles ? (entry.itemCount === 1 ? 'file' : 'files') : entry.itemCount === 1 ? 'item' : 'items';
   const folder = receivedText(entry);
   return {
     payloadId: entry.payloadId,

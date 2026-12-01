@@ -25,6 +25,8 @@ jest.mock('@daak/platform', () => ({
   initBackgroundSync: jest.fn(async () => {}),
   startTransferForeground: jest.fn(async () => {}),
   stopTransferForeground: jest.fn(async () => {}),
+  updateTransferForeground: jest.fn(),
+  finishTransferForeground: jest.fn(),
   enqueueDrain: jest.fn(async () => {}),
   requestBatteryExemption: jest.fn(async () => {}),
   sweepPickedCopies: jest.fn(async () => {}),
@@ -36,7 +38,9 @@ import {
   requestBatteryExemption,
   startTransferForeground,
   stopTransferForeground,
+  finishTransferForeground,
   sweepPickedCopies,
+  updateTransferForeground,
 } from '@daak/platform';
 import type { DaakEngine, DaakEvent } from '@daak/core';
 
@@ -85,6 +89,65 @@ describe('startEngine: the foreground service and the one subscription', () => {
     await waitFor(() => expect(startTransferForeground).toHaveBeenCalledTimes(1));
   });
 
+  // Task 6: the title follows the direction of the engine row, and a change
+  // of the running set starts the service again with the new title.
+  it('the title follows the direction of the running transfers', async () => {
+    await startEngine();
+    const row = (transferId: string, direction: 'in' | 'out') => ({
+      transferId, peerDeviceId: 'aa'.repeat(16), direction, kind: 'media' as const,
+      state: 'active', bytesDone: 1, bytesTotal: 9, itemCount: 1, updatedAt: 1,
+    });
+    const list = jest
+      .spyOn(engine, 'listTransfers')
+      .mockResolvedValue([row('r', 'in'), row('s', 'out')]);
+    emit({ type: 'transfer.progress', transferId: 'r', bytesDone: 1, bytesTotal: 9 });
+    await waitFor(() => expect(startTransferForeground).toHaveBeenLastCalledWith('Receiving'));
+    emit({ type: 'transfer.progress', transferId: 's', bytesDone: 1, bytesTotal: 9 });
+    await waitFor(() => expect(startTransferForeground).toHaveBeenLastCalledWith('Sending and receiving'));
+    emit({ type: 'transfer.done', transferId: 'r' });
+    expect(startTransferForeground).toHaveBeenLastCalledWith('Sending');
+    emit({ type: 'transfer.done', transferId: 's' });
+    expect(stopTransferForeground).toHaveBeenCalledTimes(1);
+    expect(list).toHaveBeenCalledWith({ state: 'active' });
+    list.mockRestore();
+  });
+
+  // Task 7: the progress line carries the device name and the file name of
+  // the transfer. The native side throttles and cleans them.
+  it('sends the progress with the device name and the file name', async () => {
+    await startEngine();
+    const peer = 'aa'.repeat(16);
+    const list = jest.spyOn(engine, 'listTransfers').mockResolvedValue([
+      {
+        transferId: 'r', peerDeviceId: peer, direction: 'in', kind: 'media',
+        state: 'active', bytesDone: 1, bytesTotal: 9, itemCount: 1, updatedAt: 1,
+      },
+    ]);
+    const devices = jest
+      .spyOn(engine, 'devices')
+      .mockResolvedValue([{ deviceId: peer, name: 'Pixel' } as never]);
+    const thread = jest.spyOn(engine, 'listThread').mockResolvedValue({
+      items: [{ transferId: 'r', itemIndex: 0, type: 'file', name: 'a.jpg' } as never],
+      olderCursor: null,
+    });
+    emit({ type: 'transfer.progress', transferId: 'r', bytesDone: 3, bytesTotal: 9 });
+    await waitFor(() =>
+      expect(updateTransferForeground).toHaveBeenLastCalledWith('r', 'Pixel', 'a.jpg', 3, 9, 1),
+    );
+    list.mockRestore();
+    devices.mockRestore();
+    thread.mockRestore();
+  });
+
+  // The Live Activity removes the file count of a transfer that ends.
+  it('finishes the file count of a transfer that ends or fails', async () => {
+    await startEngine();
+    emit({ type: 'transfer.done', transferId: 'a' });
+    emit({ type: 'transfer.failed', transferId: 'b', error: 'peer went away' });
+    expect(finishTransferForeground).toHaveBeenCalledWith('a');
+    expect(finishTransferForeground).toHaveBeenCalledWith('b');
+  });
+
   // transfer.failed is the other terminal arm. Missing it leaves a permanent
   // notification in the tray claiming work that already failed.
   it('stops on a failure too', async () => {
@@ -118,6 +181,65 @@ describe('startEngine: the foreground service and the one subscription', () => {
     // Only B finishing releases it.
     emit({ type: 'transfer.failed', transferId: 'b', error: 'peer went away' });
     await waitFor(() => expect(stopTransferForeground).toHaveBeenCalledTimes(1));
+  });
+
+  // Final review A2: `Engine::cancel` sends no event. The app wraps
+  // `engine.cancel` once, so every in-app Stop clears the notification.
+  it('after an in-app stop the title and the notification are cleared', async () => {
+    await startEngine();
+    const appEngine = engine;
+    emit({ type: 'transfer.progress', transferId: 't1', bytesDone: 1, bytesTotal: 9 });
+    await waitFor(() => expect(startTransferForeground).toHaveBeenCalledWith('Sending'));
+    await appEngine.cancel('t1');
+    expect(stopTransferForeground).toHaveBeenCalledTimes(1);
+    // A late chunk of the canceled send does not start the service again.
+    const starts = jest.mocked(startTransferForeground).mock.calls.length;
+    emit({ type: 'transfer.progress', transferId: 't1', bytesDone: 2, bytesTotal: 9 });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(startTransferForeground).toHaveBeenCalledTimes(starts);
+  });
+
+  it("stopping one of two transfers keeps the other's title", async () => {
+    await startEngine();
+    const appEngine = engine;
+    emit({ type: 'transfer.progress', transferId: 'x', bytesDone: 1, bytesTotal: 9 });
+    emit({ type: 'transfer.progress', transferId: 'y', bytesDone: 1, bytesTotal: 9 });
+    await waitFor(() => expect(startTransferForeground).toHaveBeenCalledTimes(1));
+    await appEngine.cancel('x');
+    expect(stopTransferForeground).not.toHaveBeenCalled();
+    emit({ type: 'transfer.done', transferId: 'y' });
+    await waitFor(() => expect(stopTransferForeground).toHaveBeenCalledTimes(1));
+  });
+
+  // Wave 4 fix round 1: a transfer of more than one item is files (Daak sends
+  // text or files, never both), so the notification name says files.
+  it('names a transfer of 3 items "3 files"', async () => {
+    const { transferNames } = jest.requireActual('../bootstrap') as typeof import('../bootstrap');
+    const fresh = jest.requireActual('@daak/ui').fakeEngine() as DaakEngine;
+    const row = {
+      transferId: 't3', peerDeviceId: 'p', direction: 'in', kind: 'media', state: 'active',
+      bytesDone: 0, bytesTotal: 10, itemCount: 3, updatedAt: 1,
+    } as const;
+    const got = await transferNames(fresh, 't3', row);
+    expect(got.fileName).toBe('3 files');
+    expect(got.itemCount).toBe(3);
+  });
+
+  it('a failed cancel keeps the notification', async () => {
+    const { forgetAfterCancel } = jest.requireActual('../bootstrap') as typeof import('../bootstrap');
+    const fresh = jest.requireActual('@daak/ui').fakeEngine() as DaakEngine;
+    fresh.cancel = jest.fn(async () => {
+      throw new Error('E_ENGINE');
+    });
+    const after = jest.fn();
+    forgetAfterCancel(fresh, after);
+    await expect(fresh.cancel('z')).rejects.toThrow('E_ENGINE');
+    expect(after).not.toHaveBeenCalled();
+    fresh.cancel = jest.fn(async () => {});
+    forgetAfterCancel(fresh, after);
+    await fresh.cancel('z');
+    expect(after).toHaveBeenCalledWith('z');
   });
 
   // R22, restated now that a drain exists: startEngine itself must still NOT

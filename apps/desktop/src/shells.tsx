@@ -19,7 +19,8 @@ import {
   sendServiceFiles,
   subscribeServiceFiles,
 } from './service-files';
-import { desktopPickFiles } from './picker';
+import { desktopPickFiles, desktopPickFilesOrFolders } from './picker';
+import { desktopDiscardPickedCopy, desktopMediaHost } from './media';
 import { desktopInboxActions } from './inbox-actions';
 import { appInfo, formatAppInfo, type AppInfo } from '@daak/platform/src/appinfo';
 import { deviceInfo } from '@daak/platform/src/deviceinfo';
@@ -38,6 +39,9 @@ import {
   downloadFolderName,
   folderStats,
 } from '@daak/platform/src/fspaths';
+// Deep import: the thumbnail module reads DaakSystemShare through
+// TurboModuleRegistry.get, never the @daak/rn-share barrel (see inbox-actions.ts).
+import { makeThumbnail } from '@daak/platform/src/thumbnail';
 
 // The peers the daemon reduced to "out of step", read off the SAME UiState the
 // shell already subscribes to. A bare runtime.getState().incompatible would be
@@ -241,10 +245,19 @@ export function DaakDashboardShell({ engine, runtime }: {
           initialShareToken={svc?.token}
           onShareSend={(d, share) => sendServiceFiles(engine, d, share)}
           onCancelShare={consumeServiceFiles}
-          onPickFiles={desktopPickFiles}
-          // One panel picks files and folders, so there is no folder menu.
+          // One panel picks files and folders (RNShare.mm pickFilesOrFolders).
+          // The Photos picker (RNShare.mm pickMedia) adds the second menu row.
+          // macOS has no album list, so Photos or Videos opens the system picker.
+          pickFilesOrFolders={desktopPickFilesOrFolders}
+          media={desktopMediaHost}
+          // Deletes only the photo copies that the media host made.
+          discardPickedCopy={desktopDiscardPickedCopy}
           pickLabel="Add files or folders"
+          // Design add-sheet.html "5 · Mac menu": the Add menu is a popover, not a sheet.
+          addMenu="popover"
           folderStats={folderStats}
+          // Thumbnails of received photos and videos (RNShare.mm makeThumbnail).
+          makeThumbnail={makeThumbnail}
           inboxActions={desktopInboxActions}
           // ONLY the dashboard branch gets this, and deliberately. The popover
           // is three peers and a file box; pairing is a one-time setup step a

@@ -9,6 +9,12 @@ import {
 import type { DaakEngine, DaakEvent, InboxEntry } from '@daak/core';
 import { startEngine } from '../bootstrap';
 
+// Task 3: the iOS notification thumbnail reads the engine and a native decode.
+// It is not the subject here, so it gives no thumbnail. It adds async steps
+// before the move, so the inbox tests below wait for one macrotask.
+jest.mock('@daak/platform/src/thumbnail', () => ({ notificationThumb: jest.fn(async () => null) }));
+const settleInbox = () => new Promise((resolve) => setTimeout(resolve, 0));
+
 jest.mock('@daak/platform', () => {
   const { fakeEngine } = jest.requireActual('@daak/ui');
   // bootstrap builds `engine` ONCE at import time via createEngine(), so this
@@ -22,6 +28,9 @@ jest.mock('@daak/platform', () => {
       return g.__daakSingleton;
     },
     consumePendingShare: jest.fn(),
+    // Final review 3: the iOS thumbnail gate. Not the subject here.
+    loadNotifyPrefs: jest.fn(async () => ({ arrival: true })),
+    notificationThumbsAvailable: jest.fn(async () => true),
     consumeIntentSends: jest.fn(async () => []),
     syncShortcutTargets: jest.fn(async () => {}),
     // startEngine now calls initNotifications (Task 8), so this mock has to
@@ -35,6 +44,8 @@ jest.mock('@daak/platform', () => {
     downloadFolderName: jest.fn(async () => 'Downloads'),
     startTransferForeground: jest.fn(async () => {}),
     stopTransferForeground: jest.fn(async () => {}),
+    updateTransferForeground: jest.fn(),
+    finishTransferForeground: jest.fn(),
     routeInboxEntry: jest.fn(async () => {}),
     // R42p: the move runs on the same inbox.received branch. Undefined here
     // would throw before the router under test ever ran.
@@ -136,8 +147,7 @@ describe('startEngine pairing.done subscription', () => {
     for (const handler of handlers) handler({ type: 'inbox.received', payload: entry });
     // The handler fires two async routes without awaiting them, so let the
     // microtask queue drain before asserting on either call.
-    await Promise.resolve();
-    await Promise.resolve();
+    await settleInbox();
 
     expect(handlers.size).toBe(1);
     expect(routed).toHaveBeenCalledTimes(1);
@@ -173,9 +183,7 @@ describe('startEngine pairing.done subscription', () => {
       savedPaths: ['/app/downloads/photo.jpg'],
     };
     for (const handler of handlers) handler({ type: 'inbox.received', payload: entry });
-    await Promise.resolve();
-    await Promise.resolve();
-    await Promise.resolve();
+    await settleInbox();
 
     // An entry from an old engine has no groupRoots: the files are loose.
     expect(moved).toHaveBeenCalledWith(engine, { ...entry, groupRoots: [] });
@@ -209,8 +217,7 @@ describe('startEngine pairing.done subscription', () => {
       groupRoots: ['/app/downloads/album'],
     };
     for (const handler of handlers) handler({ type: 'inbox.received', payload: entry });
-    await Promise.resolve();
-    await Promise.resolve();
+    await settleInbox();
 
     expect(moved).toHaveBeenCalledWith(engine, entry);
   });
@@ -239,7 +246,7 @@ describe('startEngine pairing.done subscription', () => {
       groupRoots: ['/app/downloads/album'],
     };
     for (const handler of handlers) handler({ type: 'inbox.received', payload: entry });
-    for (let i = 0; i < 6; i += 1) await Promise.resolve();
+    await settleInbox();
 
     expect(notified).toHaveBeenCalledWith(
       { ...entry, savedPaths: after },
@@ -349,7 +356,10 @@ describe('startEngine failed-send notification', () => {
     fire({ type: 'transfer.item', transferId: tid, itemIndex: 0, state: 'failed' });
     await settle();
     expect(posted).not.toHaveBeenCalled();
-    expect(list).not.toHaveBeenCalled();
+    // The failed-send lookup (`listTransfers()` with no filter) does not run.
+    // The one lookup is the notification title: the direction of the new
+    // transfer, from the active rows (Task 6).
+    expect(list.mock.calls).toEqual([[{ state: 'active' }]]);
   });
 
   it('posts nothing for the all-zero id of an inbound failure', async () => {
@@ -390,7 +400,7 @@ describe('startEngine batched share subscription', () => {
       batch: '1/2',
     };
     for (const handler of handlers) handler({ type: 'inbox.received', payload: entry });
-    for (let i = 0; i < 6; i += 1) await Promise.resolve();
+    await settleInbox();
     expect(live).toBe(1);
     expect(handlers.size).toBe(1);
     expect(jest.mocked(notifyReceived).mock.calls.some((c) => c[2]?.silent === true)).toBe(true);

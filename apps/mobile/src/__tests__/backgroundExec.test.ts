@@ -261,6 +261,36 @@ describe('the Android foreground service', () => {
     expect(block).toMatch(/android:foregroundServiceType="dataSync"/);
   });
 
+  // Task 7: the Cancel receiver and the Open activity are private. Only the
+  // explicit, immutable PendingIntents of this app reach them.
+  it('keeps the Cancel receiver and the Open activity private', () => {
+    for (const name of ['.DaakCancelReceiver', '.DaakOpenActivity']) {
+      const start = libManifest.indexOf(`android:name="${name}"`);
+      expect(start).toBeGreaterThan(-1);
+      const block = libManifest.slice(start, libManifest.indexOf('/>', start));
+      expect(block).toMatch(/android:exported="false"/);
+    }
+    expect(libManifest).not.toMatch(/android:exported="true"/);
+    expect(service).toMatch(/PendingIntent\.FLAG_IMMUTABLE/);
+    expect(service).toMatch(/setPackage\(context\.packageName\)/);
+    expect(service).toMatch(/setVisibility\(NotificationCompat\.VISIBILITY_PRIVATE\)/);
+    expect(service).toMatch(/setPublicVersion\(/);
+  });
+
+  // Task 7 fix: the stop clears the run state BEFORE stopService. A start
+  // that comes before onDestroy then takes the startForegroundService branch.
+  // ServiceRunStateTest checks the sequences. This pins the wiring.
+  it('marks the stop before stopService, and starts through the run state', () => {
+    const module = stripComments(read(ktDir + 'DaakBgSchedModule.kt'));
+    const stop = module.slice(module.indexOf('override fun stopForegroundSync'));
+    const mark = stop.indexOf('DaakSyncService.markStopping()');
+    expect(mark).toBeGreaterThan(-1);
+    expect(mark).toBeLessThan(stop.indexOf('ctx.stopService('));
+    expect(service).toMatch(/!runState\.start\(\)/);
+    expect(service).toMatch(/stopped\(generation\)/);
+    expect(service).toMatch(/generation = runState\.onStartCommand\(\)/);
+  });
+
   // API 34+ THROWS ForegroundServiceStartException if a dataSync service starts
   // without this permission. minSdk is 26 and the permission is a normal one,
   // so it is declared unconditionally in the library manifest.

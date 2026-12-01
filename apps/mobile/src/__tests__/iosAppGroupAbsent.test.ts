@@ -28,6 +28,8 @@ const uncommented = (p: string) => stripXmlComments(read(p));
 
 const app = 'apps/mobile/ios/Daak/Daak.entitlements';
 const appex = 'apps/mobile/ios/DaakShareExtension/DaakShareExtension.entitlements';
+const widget = 'apps/mobile/ios/DaakLiveActivity/DaakLiveActivity.entitlements';
+const content = 'apps/mobile/ios/DaakNotificationContent/DaakNotificationContent.entitlements';
 const sim = 'apps/mobile/ios/Daak/Daak.simulator.entitlements';
 const pbxproj = 'apps/mobile/ios/Daak.xcodeproj/project.pbxproj';
 
@@ -39,6 +41,8 @@ describe('the shipped iOS entitlements request no App Group', () => {
   it.each([
     [app],
     [appex],
+    [widget],
+    [content],
   ])('holds no application-groups key and no group string in %s', (path) => {
     const xml = uncommented(path);
     expect(xml).not.toMatch(/<key>com\.apple\.security\.application-groups<\/key>/);
@@ -62,15 +66,37 @@ describe('the SIMULATOR build carries the App Group the keychain needs', () => {
   });
 });
 
-// Only the BUILD PHASE is parsed. The appex still appears as a PBXFileReference
-// and in the target list, and both are allowed: the target stays, the
-// dependency stays, only the embed entry is gone.
-describe('the ShareExtension is not embedded', () => {
-  it('embeds no DaakShareExtension.appex in the Embed App Extensions phase', () => {
-    const file = read(pbxproj);
-    const start = file.indexOf('/* Embed App Extensions */ = {');
-    expect(start).toBeGreaterThan(-1);
-    const phase = file.slice(start, file.indexOf('};', start));
-    expect(phase).not.toContain('DaakShareExtension.appex');
+// The build setting DAAK_EMBED_PAID_TARGETS decides the embed and the
+// entitlements. It is NO, so the release .ipa embeds no extension and requests
+// no App Group. The extension target stays a dependency, so it still compiles.
+// apps/mobile/scripts/check-ipa-targets.sh checks the built app.
+describe('DAAK_EMBED_PAID_TARGETS is off', () => {
+  const file = read(pbxproj);
+  const count = (re: RegExp) => (file.match(re) ?? []).length;
+
+  it('sets the setting to NO in both project configurations', () => {
+    expect(count(/^\t+DAAK_EMBED_PAID_TARGETS = NO;$/gm)).toBe(2);
+    expect(file).not.toMatch(/DAAK_EMBED_PAID_TARGETS = YES;/);
+  });
+
+  it('removes every .appex from the embed phase when the setting is NO', () => {
+    expect(count(/^\t+DAAK_PAID_EXCLUDED_NO = "\*\.appex";$/gm)).toBe(2);
+    expect(
+      count(/EXCLUDED_SOURCE_FILE_NAMES = "\$\(DAAK_PAID_EXCLUDED_\$\(DAAK_EMBED_PAID_TARGETS\)\)";/g),
+    ).toBe(2);
+  });
+
+  it.each([
+    ['DAAK_APP_ENTITLEMENTS_NO', 'Daak/Daak.entitlements'],
+    ['DAAK_SHARE_ENTITLEMENTS_NO', 'DaakShareExtension/DaakShareExtension.entitlements'],
+    ['DAAK_CONTENT_ENTITLEMENTS_NO', 'DaakNotificationContent/DaakNotificationContent.entitlements'],
+  ])('maps %s to the file with no App Group', (name, path) => {
+    expect(count(new RegExp(`^\\t+${name} = ${path.replace(/[./]/g, '\\$&')};$`, 'gm'))).toBe(2);
+  });
+
+  it('selects the device entitlements through the setting in all 6 configurations', () => {
+    expect(
+      count(/CODE_SIGN_ENTITLEMENTS = "\$\(DAAK_(APP|SHARE|CONTENT)_ENTITLEMENTS_\$\(DAAK_EMBED_PAID_TARGETS\)\)";/g),
+    ).toBe(6);
   });
 });

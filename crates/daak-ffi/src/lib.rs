@@ -322,6 +322,7 @@ pub fn thread_page_json(p: &daak_core::thread::ThreadPage) -> serde_json::Value 
                 "text": i.text,
                 "state": i.state,
                 "destPath": i.dest_path,
+                "sourcePath": i.source_path,
                 "at": i.at,
                 "transferState": i.transfer_state,
                 "error": i.error,

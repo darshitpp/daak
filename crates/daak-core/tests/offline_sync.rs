@@ -355,13 +355,15 @@ async fn an_offline_to_online_change_makes_a_backed_off_row_due() {
     let id = enqueue(&db, &staging, &peer, &Manifest::text("queued"), &[]).unwrap();
 
     let real_now = (daak_core::manifest::now_ms() / 1000) as i64;
-    // The longest wait is 30 s plus 5 s of jitter. The last failure is 31 s
-    // old, so the row is still backed off (4 s left) and the idle guard of
-    // 30 s has ended.
-    for _ in 0..45 {
-        assert!(db.mark_outbox_sending(&id).unwrap());
-        db.mark_outbox_failed(&id, real_now - 31, 5).unwrap();
-    }
+    // The last failure is 31 s old, so the idle guard of 30 s has ended. The
+    // retry wait is 2 s (spec section 2), so a real failure never leaves a row
+    // waiting past the idle guard. The test writes that state by hand: the
+    // row is still waiting (4 s left). Only the online change can make it due.
+    assert!(db.mark_outbox_sending(&id).unwrap());
+    db.mark_outbox_failed(&id, real_now - 31, 0).unwrap();
+    db.conn()
+        .execute("UPDATE outbox SET next_attempt_at = ?1", [real_now + 4])
+        .unwrap();
     assert!(
         db.due_outbox_for_peer(&peer, real_now).unwrap().is_empty(),
         "the row is backing off"
@@ -405,15 +407,19 @@ async fn an_offline_to_online_change_makes_a_backed_off_row_due() {
 
     // The row fails again just now. A second offline to online change inside
     // the idle guard must leave it backed off.
+    // The failure clock is 10 s ahead, so the row waits until real_now + 12
+    // even on a slow run. The idle guard still applies at the second change.
     assert!(db.mark_outbox_sending(&id).unwrap());
-    db.mark_outbox_failed(&id, real_now, 0).unwrap();
+    db.mark_outbox_failed(&id, real_now + 10, 0).unwrap();
     let offline = engine.heartbeat(8_000).await;
     assert_eq!(offline.len(), 1, "the peer times out");
     let second = SealedBeacon::seal(&p, &key, 2).unwrap();
     let change = engine.observe_beacon(&second, 10_000).await.unwrap();
     assert_eq!(change.map(|c| c.state), Some(Liveness::Online));
+    // A reset by the second change would make the row due at the clock of
+    // that call, before real_now + 11.
     assert!(
-        db.due_outbox_for_peer(&peer, real_now + 5)
+        db.due_outbox_for_peer(&peer, real_now + 11)
             .unwrap()
             .is_empty(),
         "a row that just failed stays backed off"

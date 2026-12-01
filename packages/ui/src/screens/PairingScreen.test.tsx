@@ -1,5 +1,6 @@
 import React from 'react';
-import { fireEvent, render, screen } from '@testing-library/react-native';
+import { ScrollView } from 'react-native';
+import { fireEvent, render, screen, within } from '@testing-library/react-native';
 import { PairingScreen } from './PairingScreen';
 
 // Spec 3.3 Mode A is ONE QR and ONE scan: the host shows its QR, the joiner
@@ -61,13 +62,72 @@ describe('PairingScreen', () => {
 
   it('keeps every control when embedded', () => {
     const onScan = jest.fn();
-    render(<PairingScreen role="host" qrUri="data:image/png;base64,QUJD" onScan={onScan} sas={SAS} embedded />);
+    render(
+      <PairingScreen role="host" qrUri="data:image/png;base64,QUJD" onScan={onScan} sas={SAS} onConfirm={jest.fn()} embedded />,
+    );
     expect(screen.getByLabelText('pairing-qr')).toBeTruthy();
     expect(screen.getByText(SHOWN)).toBeTruthy();
+    // The layout changed: the footer follows the body in the embedded column.
+    expect(screen.getByTestId('pairing-footer')).toBeTruthy();
     const join = render(<PairingScreen role="join" qrUri="" onScan={onScan} sas={SAS} embedded />);
     fireEvent.press(screen.getAllByTestId('scan')[0]);
     expect(onScan).toHaveBeenCalledTimes(1);
     join.unmount();
+  });
+});
+
+describe('PairingScreen footer', () => {
+  const noop = jest.fn();
+
+  it('footer holds confirm and reject outside the ScrollView when a number shows', () => {
+    const { UNSAFE_getByType } = render(
+      <PairingScreen role="join" qrUri="" onScan={noop} sas="482917" onConfirm={noop} onReject={noop} />,
+    );
+    const scroll = UNSAFE_getByType(ScrollView);
+    expect(within(scroll).queryByTestId('confirm')).toBeNull();
+    expect(within(scroll).queryByTestId('reject')).toBeNull();
+    const footer = screen.getByTestId('pairing-footer');
+    expect(within(footer).getByTestId('confirm')).toBeTruthy();
+    expect(within(footer).getByTestId('reject')).toBeTruthy();
+    // The footer is the next sibling after the scroll area.
+    const siblings = footer.parent?.children ?? [];
+    expect(siblings.indexOf(footer)).toBeGreaterThan(siblings.indexOf(scroll));
+  });
+
+  it('keeps the footer after the body when embedded', () => {
+    render(<PairingScreen role="join" qrUri="" onScan={noop} sas="482917" onConfirm={noop} onReject={noop} embedded />);
+    const footer = screen.getByTestId('pairing-footer');
+    const siblings = footer.parent?.children ?? [];
+    expect(siblings.indexOf(footer)).toBe(siblings.length - 1);
+  });
+
+  it('gives the footer to the host through onFooter and draws none itself when embedded', () => {
+    const onFooter = jest.fn();
+    render(
+      <PairingScreen role="join" qrUri="" onScan={noop} sas="482917" onConfirm={noop} onReject={noop} embedded onFooter={onFooter} />,
+    );
+    expect(screen.queryByTestId('pairing-footer')).toBeNull();
+    const node = onFooter.mock.calls.at(-1)?.[0];
+    expect(node).not.toBeNull();
+    render(<>{node}</>);
+    expect(screen.getByTestId('confirm')).toBeTruthy();
+  });
+
+  it('no footer when sas is empty', () => {
+    render(<PairingScreen role="host" qrUri="u" onScan={noop} sas="" onConfirm={noop} onReject={noop} />);
+    expect(screen.queryByTestId('pairing-footer')).toBeNull();
+  });
+
+  it('host and joiner hints differ', () => {
+    const host = render(<PairingScreen role="host" qrUri="u" onScan={noop} sas="482917" onConfirm={noop} />);
+    expect(
+      screen.getByText(
+        'Last step. Read this number to the other person. Wait for them to tap They match, then tap They match here.',
+      ),
+    ).toBeTruthy();
+    host.unmount();
+    render(<PairingScreen role="join" qrUri="" onScan={noop} sas="482917" onConfirm={noop} />);
+    expect(screen.getByText('Last step. If both screens show this number, tap They match.')).toBeTruthy();
   });
 });
 

@@ -28,6 +28,8 @@ export const colors = {
   warnTint: 'rgba(234, 179, 8, 0.14)',
   errTint: 'rgba(220, 38, 38, 0.09)',
   paper: '#fcfbf8',
+  // The icon tile of the Add sheet rows (design add-sheet.html `--tile`).
+  tile: '#ebe8e0',
   // The progress fill of a file bubble: a darker shade of the bubble colour.
   fill: 'rgba(0, 0, 0, 0.08)',
 };
@@ -63,9 +65,21 @@ export const ui = StyleSheet.create({
   appbarTitle: { flex: 1, fontSize: type.xl, fontWeight: '600', color: colors.fg },
 
   stack: { gap: spacing.md },
+  footer: { padding: spacing.lg, gap: spacing.sm },
   stackSm: { gap: spacing.sm },
   row: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
   rowTop: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.md },
+  // Design add-sheet.html `.ico-tile`: a 44 point square that holds one icon.
+  iconTile: {
+    width: 44,
+    height: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: radius.md,
+    backgroundColor: colors.tile,
+  },
   fill: { flex: 1, minWidth: 0 },
 
   h1: { fontSize: type.display, fontWeight: '600', lineHeight: 42, letterSpacing: -0.9, color: colors.fg },

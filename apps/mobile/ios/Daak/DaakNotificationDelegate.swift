@@ -26,6 +26,9 @@ import UserNotifications
   /// delivered.
   @objc static func install() {
     UNUserNotificationCenter.current().delegate = shared
+    // Task 3: the notification thumbnail store. The startup sweep and the
+    // observer of the DaakNotify pod.
+    NotificationThumbStore.install()
   }
 
   /// R33: NO transport, no crypto, no outbox. `daak.share` opens the OS share

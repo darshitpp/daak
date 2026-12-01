@@ -1,5 +1,6 @@
 use super::Db;
 use crate::error::Result;
+use rusqlite::OptionalExtension;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutboxRow {
@@ -13,40 +14,30 @@ pub struct OutboxRow {
     pub state: String,
     pub created_at: i64,
     pub updated_at: i64,
+    /// The time in seconds of the first dial (spec section 15). The 30 minute
+    /// limit counts from it. `None` until the row first gets the session of
+    /// its peer (or first fails before a session), and again after a user
+    /// Retry. The claim does not set it. See `Db::start_outbox_clock`.
+    pub first_dial_at: Option<i64>,
 }
 
 /// The shortest time in seconds since the last attempt on a row before
 /// `wake_outbox_for_peer` makes that row due.
 pub const WAKE_MIN_IDLE_SECS: i64 = 30;
 
-/// The retry wait in seconds, with a 10-minute cap. The jitter is
-/// caller-supplied seconds.
-pub fn backoff_delay(attempts: u32, jitter: u64) -> i64 {
-    backoff_delay_with(attempts, jitter, 600)
-}
+/// Every retry waits this time in seconds before the jitter (spec section 2).
+pub(crate) const RETRY_WAIT_SECS: i64 = 2;
 
-/// The same schedule as `backoff_delay`, with a caller-supplied cap in
-/// seconds. The drain uses a higher cap when the device is in battery-saver
-/// mode. `backoff_delay(attempts, jitter)` is exactly
-/// `backoff_delay_with(attempts, jitter, 600)`.
-///
-/// `attempts` is the number of the failed attempt, from 1. The jitter adds at
-/// most half of the step, so a 2 s step never waits more than 3 s.
-pub fn backoff_delay_with(attempts: u32, jitter: u64, cap_secs: i64) -> i64 {
-    // The user schedule: fast first, then slower. 100 attempts take about 37
-    // minutes of waiting, plus the dial time.
-    let step: i64 = match attempts {
-        0..=5 => 2,
-        6..=10 => 3,
-        11..=15 => 5,
-        16..=20 => 10,
-        21..=39 => 15,
-        _ => 30,
-    };
-    // Bound the jitter before the cast. A u64 above i64::MAX casts to a
-    // negative value.
-    let jitter = jitter.min(step as u64 / 2) as i64;
-    (step + jitter).min(cap_secs)
+/// The spec target in seconds from a failed attempt to the start of the next
+/// attempt (spec section 2): the 2 s wait, a jitter of at most 1 s, and the
+/// 1 s worker poll. A test reads it. No code path waits on it.
+pub const RETRY_CYCLE_TARGET_SECS: i64 = 4;
+
+/// The retry wait in seconds: 2 s plus a jitter of 0 s or 1 s. The jitter is
+/// a caller-supplied random value. The attempt count does not change the wait.
+/// Battery saver does not change it either.
+pub fn backoff_delay_with(jitter: u64) -> i64 {
+    RETRY_WAIT_SECS + (jitter % 2) as i64
 }
 
 /// Shared by `enqueue_outbox` and the atomic two-table enqueue, so both write
@@ -55,8 +46,8 @@ pub(crate) fn insert_outbox(c: &rusqlite::Connection, o: &OutboxRow) -> Result<(
     c.execute(
         r#"INSERT INTO outbox
              (id, payload_id, peer_device_id, manifest, total_bytes, attempts,
-              next_attempt_at, state, created_at, updated_at)
-           VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)"#,
+              next_attempt_at, state, created_at, updated_at, first_dial_at)
+           VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)"#,
         rusqlite::params![
             &o.id[..],
             &o.payload_id[..],
@@ -68,6 +59,7 @@ pub(crate) fn insert_outbox(c: &rusqlite::Connection, o: &OutboxRow) -> Result<(
             o.state,
             o.created_at,
             o.updated_at,
+            o.first_dial_at,
         ],
     )?;
     Ok(())
@@ -86,11 +78,15 @@ impl Db {
         &self,
         o: &OutboxRow,
         t: &crate::store::transfers::TransferRow,
+        sources: &[(u32, String)],
     ) -> Result<()> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
         insert_outbox(&tx, o)?;
         crate::store::transfers::insert_transfer(&tx, t)?;
+        for (index, path) in sources {
+            crate::store::transfers::put_outbound_source(&tx, &t.transfer_id, *index, path)?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -99,7 +95,7 @@ impl Db {
         let conn = self.conn();
         let mut stmt = conn.prepare(
             "SELECT id, payload_id, peer_device_id, manifest, total_bytes, attempts,
-                    next_attempt_at, state, created_at, updated_at
+                    next_attempt_at, state, created_at, updated_at, first_dial_at
                FROM outbox WHERE state = 'pending' AND next_attempt_at <= ?1
                ORDER BY created_at",
         )?;
@@ -114,7 +110,7 @@ impl Db {
         let conn = self.conn();
         let mut stmt = conn.prepare(
             "SELECT id, payload_id, peer_device_id, manifest, total_bytes, attempts,
-                    next_attempt_at, state, created_at, updated_at
+                    next_attempt_at, state, created_at, updated_at, first_dial_at
                FROM outbox WHERE state = 'pending' AND peer_device_id = ?2 AND next_attempt_at <= ?1
                ORDER BY created_at",
         )?;
@@ -143,7 +139,7 @@ impl Db {
         let conn = self.conn();
         let mut stmt = conn.prepare(
             "SELECT id, payload_id, peer_device_id, manifest, total_bytes, attempts,
-                    next_attempt_at, state, created_at, updated_at
+                    next_attempt_at, state, created_at, updated_at, first_dial_at
                FROM outbox WHERE peer_device_id = ?1 ORDER BY created_at",
         )?;
         let rows = stmt.query_map(rusqlite::params![&peer[..]], row_to_outbox)?;
@@ -183,7 +179,7 @@ impl Db {
         let conn = self.conn();
         let mut stmt = conn.prepare(
             "SELECT id, payload_id, peer_device_id, manifest, total_bytes, attempts,
-                    next_attempt_at, state, created_at, updated_at
+                    next_attempt_at, state, created_at, updated_at, first_dial_at
                FROM outbox WHERE id = ?1",
         )?;
         let mut rows = stmt.query(rusqlite::params![&id[..]])?;
@@ -269,10 +265,12 @@ impl Db {
     /// already claimed ("sending" -> double drain) or already delivered ("done"
     /// -> duplicate delivery). Every canceled row lives in "canceled". Its
     /// staged files are gone, so it is not re-armed.
+    /// A user Retry restarts the delivery clock: `first_dial_at` becomes null.
     pub fn retry_outbox_now(&self, id: &[u8; 16]) -> Result<bool> {
         let now = crate::manifest::now_ms() as i64 / 1000;
         let n = self.conn().execute(
-            "UPDATE outbox SET state = 'pending', attempts = 0, next_attempt_at = ?2, updated_at = ?2
+            "UPDATE outbox SET state = 'pending', attempts = 0, next_attempt_at = ?2, updated_at = ?2,
+                    first_dial_at = NULL
              WHERE id = ?1 AND state IN ('pending','failed')",
             rusqlite::params![&id[..], now],
         )?;
@@ -283,40 +281,48 @@ impl Db {
     /// flipped 'pending' -> 'sending', so concurrent drains cannot both deliver
     /// the same row.
     pub fn mark_outbox_sending(&self, id: &[u8; 16]) -> Result<bool> {
+        self.mark_outbox_sending_at(id, crate::manifest::now_ms() as i64 / 1000)
+    }
+
+    /// The claim with an explicit `now`. The claim does not start the
+    /// delivery clock: a claimed row can wait for the session of its peer,
+    /// and that wait does not use the time (spec section 15). See
+    /// `start_outbox_clock`.
+    pub fn mark_outbox_sending_at(&self, id: &[u8; 16], now: i64) -> Result<bool> {
         let n = self.conn().execute(
-            "UPDATE outbox SET state = 'sending', updated_at = ?2 WHERE id = ?1 AND state = 'pending'",
-            rusqlite::params![&id[..], crate::manifest::now_ms() as i64 / 1000],
+            "UPDATE outbox SET state = 'sending', updated_at = ?2
+             WHERE id = ?1 AND state = 'pending'",
+            rusqlite::params![&id[..], now],
         )?;
         Ok(n > 0)
     }
 
-    /// Back off for another attempt. True only for the caller that actually
-    /// moved the row; see `mark_outbox_awaiting_ack`.
-    pub fn mark_outbox_failed(&self, id: &[u8; 16], now: i64, jitter: u64) -> Result<bool> {
-        self.mark_outbox_failed_capped(id, now, jitter, 600)
+    /// Start the delivery clock of a row (spec section 15). The drain calls
+    /// this when the row gets the session of its peer, and when an attempt
+    /// fails before it got the session. The statement writes `now` only when
+    /// the row has no clock, so a paused row keeps its old clock. Returns the
+    /// stored clock, or `None` for an unknown row. A direct send has no row,
+    /// and then the statement matches nothing.
+    pub fn start_outbox_clock(&self, id: &[u8; 16], now: i64) -> Result<Option<i64>> {
+        let v = self
+            .conn()
+            .query_row(
+                "UPDATE outbox SET first_dial_at = COALESCE(first_dial_at, ?2)
+                 WHERE id = ?1 RETURNING first_dial_at",
+                rusqlite::params![&id[..], now],
+                |r| r.get::<_, Option<i64>>(0),
+            )
+            .optional()?;
+        Ok(v.flatten())
     }
 
-    /// `mark_outbox_failed` with a caller-supplied backoff cap. Battery-saver
-    /// mode raises the cap so a retry battery drain is lower.
-    pub fn mark_outbox_failed_capped(
-        &self,
-        id: &[u8; 16],
-        now: i64,
-        jitter: u64,
-        cap_secs: i64,
-    ) -> Result<bool> {
-        let conn = self.conn();
-        let attempts: u32 = conn
-            .query_row(
-                "SELECT attempts FROM outbox WHERE id = ?1",
-                rusqlite::params![&id[..]],
-                |r| r.get::<_, i64>(0),
-            )
-            .map(|v| v as u32)?;
-        let next = now + backoff_delay_with(attempts + 1, jitter, cap_secs);
+    /// Wait for another attempt. True only for the caller that actually
+    /// moved the row; see `mark_outbox_awaiting_ack`.
+    pub fn mark_outbox_failed(&self, id: &[u8; 16], now: i64, jitter: u64) -> Result<bool> {
+        let next = now + backoff_delay_with(jitter);
         // Guards the "sending -> failed" edge: a settle from a drain that lost
         // the claim (row since canceled or re-armed) must not re-pend the row.
-        let n = conn.execute(
+        let n = self.conn().execute(
             "UPDATE outbox SET state = 'pending', attempts = attempts + 1, next_attempt_at = ?2, updated_at = ?3
              WHERE id = ?1 AND state = 'sending'",
             rusqlite::params![&id[..], next, now],
@@ -367,6 +373,7 @@ fn row_to_outbox(r: &rusqlite::Row<'_>) -> rusqlite::Result<OutboxRow> {
         state: r.get(7)?,
         created_at: r.get(8)?,
         updated_at: r.get(9)?,
+        first_dial_at: r.get(10)?,
     })
 }
 
@@ -386,6 +393,7 @@ mod tests {
             state: "pending".into(),
             created_at: 0,
             updated_at: 0,
+            first_dial_at: None,
         }
     }
 
@@ -452,7 +460,7 @@ mod tests {
     }
 
     #[test]
-    fn due_outbox_respects_next_attempt_and_backoff_is_monotonic() {
+    fn due_outbox_respects_next_attempt() {
         let db = Db::open_in_memory().unwrap();
         db.migrate().unwrap();
         db.enqueue_outbox(&row()).unwrap();
@@ -462,8 +470,8 @@ mod tests {
             "newly queued is immediately due"
         );
 
-        // First failure at now=100: backoff_delay(attempts+1 = 1, 0) = 2,
-        // so next_attempt_at = 102.
+        // First failure at now=100: backoff_delay_with(0) = 2, so
+        // next_attempt_at = 102.
         assert!(db.mark_outbox_sending(&[1u8; 16]).unwrap());
         db.mark_outbox_failed(&[1u8; 16], 100, 0).unwrap();
         assert_eq!(
@@ -478,51 +486,28 @@ mod tests {
             "due once backoff elapses"
         );
         assert_eq!(db.due_outbox(999).unwrap().len(), 1);
-
-        assert!(backoff_delay(1, 0) <= backoff_delay(2, 0));
-        assert!(backoff_delay(9, 0) <= 600, "backoff must cap at 10 minutes");
     }
 
+    // Spec section 2: every retry waits 2 s plus a jitter of 0 s or 1 s. The
+    // attempt count does not change the wait. A huge jitter must not overflow.
     #[test]
-    fn the_wait_follows_the_table() {
-        let table = [
-            (1, 2),
-            (5, 2),
-            (6, 3),
-            (10, 3),
-            (11, 5),
-            (15, 5),
-            (16, 10),
-            (20, 10),
-            (21, 15),
-            (39, 15),
-            (40, 30),
-            (100, 30),
-        ];
-        for (n, want) in table {
-            assert_eq!(backoff_delay_with(n, 0, 600), want, "attempt {n}");
+    fn wait_is_two_seconds_for_every_attempt() {
+        assert_eq!(RETRY_WAIT_SECS, 2);
+        assert_eq!(backoff_delay_with(0), 2);
+        assert_eq!(backoff_delay_with(1), 3);
+        assert_eq!(backoff_delay_with(2), 2);
+        assert_eq!(backoff_delay_with(u64::MAX), 3);
+        assert_eq!(backoff_delay_with(1 << 63), 2);
+        let db = Db::open_in_memory().unwrap();
+        db.migrate().unwrap();
+        db.enqueue_outbox(&row()).unwrap();
+        for attempt in 1..=120u32 {
+            assert!(db.mark_outbox_sending(&[1u8; 16]).unwrap());
+            assert!(db.mark_outbox_failed(&[1u8; 16], 1_000, u64::MAX).unwrap());
+            let r = db.get_outbox(&[1u8; 16]).unwrap().unwrap();
+            assert_eq!(r.attempts, attempt);
+            assert_eq!(r.next_attempt_at, 1_003, "attempt {attempt}");
         }
-    }
-
-    #[test]
-    fn the_jitter_is_at_most_half_of_the_step() {
-        assert_eq!(backoff_delay_with(1, 5, 600), 3);
-        assert_eq!(backoff_delay_with(1, 1, 600), 3);
-        assert_eq!(backoff_delay_with(40, 5, 600), 35);
-        assert_eq!(backoff_delay_with(40, 100, 600), 45);
-    }
-
-    #[test]
-    fn a_huge_jitter_does_not_make_the_wait_negative_or_shorter_than_the_step() {
-        // u64::MAX cast to i64 is -1. The bound must apply before the cast.
-        assert_eq!(backoff_delay_with(1, u64::MAX, 600), 3);
-        assert_eq!(backoff_delay_with(40, u64::MAX, 600), 45);
-        assert_eq!(backoff_delay_with(40, 1 << 63, 600), 45);
-    }
-
-    #[test]
-    fn the_cap_still_applies() {
-        assert_eq!(backoff_delay_with(40, 0, 20), 20);
     }
 
     #[test]
@@ -673,6 +658,154 @@ mod tests {
             state: "pending".into(),
             created_at: 0,
             updated_at: 0,
+            first_dial_at: None,
+        }
+    }
+
+    // ------------------------------------- Task 4b: the first dial clock ---
+    // Spec section 15. The 30 minute clock starts when the row gets the
+    // session (`start_outbox_clock`), not at the claim. A row that waits for
+    // the session does not use the time.
+
+    fn first_dial(db: &Db, id: u8) -> Option<i64> {
+        db.get_outbox(&[id; 16]).unwrap().unwrap().first_dial_at
+    }
+
+    #[test]
+    fn claim_does_not_set_first_dial_at() {
+        let db = Db::open_in_memory().unwrap();
+        db.migrate().unwrap();
+        db.enqueue_outbox(&row_for(1, 7)).unwrap();
+        assert_eq!(first_dial(&db, 1), None, "a queued row has no first dial");
+        assert!(db.mark_outbox_sending_at(&[1u8; 16], 1_000).unwrap());
+        assert_eq!(
+            first_dial(&db, 1),
+            None,
+            "the claim does not start the clock"
+        );
+        assert!(db.mark_outbox_failed(&[1u8; 16], 1_001, 0).unwrap());
+        assert!(db.mark_outbox_sending(&[1u8; 16]).unwrap());
+        assert_eq!(first_dial(&db, 1), None, "a later claim does not start it");
+    }
+
+    #[test]
+    fn start_outbox_clock_sets_first_dial_at_once() {
+        let db = Db::open_in_memory().unwrap();
+        db.migrate().unwrap();
+        db.enqueue_outbox(&row_for(1, 7)).unwrap();
+        assert!(db.mark_outbox_sending_at(&[1u8; 16], 900).unwrap());
+        assert_eq!(
+            db.start_outbox_clock(&[1u8; 16], 1_000).unwrap(),
+            Some(1_000)
+        );
+        assert_eq!(first_dial(&db, 1), Some(1_000));
+        // A retry gets the session again. The clock does not move.
+        assert!(db.mark_outbox_failed(&[1u8; 16], 1_001, 0).unwrap());
+        assert!(db.mark_outbox_sending_at(&[1u8; 16], 1_003).unwrap());
+        assert_eq!(
+            db.start_outbox_clock(&[1u8; 16], 1_003).unwrap(),
+            Some(1_000)
+        );
+        assert_eq!(first_dial(&db, 1), Some(1_000), "a later session keeps it");
+        // A crash leaves the row in flight. The start-up reset keeps the clock.
+        assert_eq!(db.reset_inflight_outbox().unwrap(), 1);
+        assert!(db.mark_outbox_sending_at(&[1u8; 16], 5_000).unwrap());
+        assert_eq!(
+            db.start_outbox_clock(&[1u8; 16], 5_000).unwrap(),
+            Some(1_000)
+        );
+        assert_eq!(first_dial(&db, 1), Some(1_000), "a restart keeps it");
+        // An unknown row has no clock, and the call writes nothing.
+        assert_eq!(db.start_outbox_clock(&[2u8; 16], 5_000).unwrap(), None);
+    }
+
+    #[test]
+    fn two_drains_do_not_race_on_first_dial_at() {
+        let db = std::sync::Arc::new(Db::open_in_memory().unwrap());
+        db.migrate().unwrap();
+        db.enqueue_outbox(&row_for(1, 7)).unwrap();
+        // Eight drains read the same due row and claim it at the same time.
+        // Only one claim wins. No claim writes a clock.
+        let handles: Vec<_> = (0..8i64)
+            .map(|k| {
+                let db = db.clone();
+                std::thread::spawn(move || {
+                    let now = 1_000 + k;
+                    (now, db.mark_outbox_sending_at(&[1u8; 16], now).unwrap())
+                })
+            })
+            .collect();
+        let results: Vec<(i64, bool)> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        let winners: Vec<i64> = results.iter().filter(|r| r.1).map(|r| r.0).collect();
+        assert_eq!(winners.len(), 1, "one claim wins: {results:?}");
+        assert_eq!(first_dial(&db, 1), None);
+        // Eight clock starts with a different `now` each. The first write
+        // wins, and every caller reads back the same stored value.
+        let handles: Vec<_> = (0..8i64)
+            .map(|k| {
+                let db = db.clone();
+                std::thread::spawn(move || db.start_outbox_clock(&[1u8; 16], 2_000 + k).unwrap())
+            })
+            .collect();
+        let seen: Vec<Option<i64>> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        let stored = first_dial(&db, 1);
+        assert!(stored.is_some_and(|t| (2_000..2_008).contains(&t)));
+        assert!(seen.iter().all(|s| *s == stored), "{seen:?} vs {stored:?}");
+    }
+
+    #[test]
+    fn user_retry_clears_first_dial_at() {
+        let db = Db::open_in_memory().unwrap();
+        db.migrate().unwrap();
+        db.enqueue_outbox(&row_for(1, 7)).unwrap();
+        assert!(db.mark_outbox_sending_at(&[1u8; 16], 1_000).unwrap());
+        assert_eq!(
+            db.start_outbox_clock(&[1u8; 16], 1_000).unwrap(),
+            Some(1_000)
+        );
+        assert!(db.mark_outbox_terminal_failed(&[1u8; 16], "test").unwrap());
+        assert!(db.retry_outbox_now(&[1u8; 16]).unwrap());
+        assert_eq!(first_dial(&db, 1), None, "a user Retry restarts the clock");
+        assert!(db.mark_outbox_sending_at(&[1u8; 16], 9_000).unwrap());
+        assert_eq!(
+            db.start_outbox_clock(&[1u8; 16], 9_000).unwrap(),
+            Some(9_000)
+        );
+        assert_eq!(first_dial(&db, 1), Some(9_000));
+    }
+
+    #[test]
+    fn wake_does_not_clear_first_dial_at() {
+        let db = Db::open_in_memory().unwrap();
+        db.migrate().unwrap();
+        let mut r = backed_off(1, 3, 5, 7);
+        r.first_dial_at = Some(7);
+        db.enqueue_outbox(&r).unwrap();
+        assert_eq!(first_dial(&db, 1), Some(7), "the insert keeps the value");
+        assert_eq!(db.wake_outbox_for_peer(&[3u8; 16], 100).unwrap(), 1);
+        assert_eq!(first_dial(&db, 1), Some(7), "a wake keeps the clock");
+    }
+
+    // Spec section 2: the cycle from a failure to the next attempt start is
+    // at most `RETRY_CYCLE_TARGET_SECS`. The wait is 2 s, the jitter is at
+    // most 1 s, and the worker polls every 1 s.
+    #[test]
+    fn a_failure_starts_the_next_attempt_within_the_cycle_target() {
+        assert_eq!(RETRY_CYCLE_TARGET_SECS, 4);
+        let poll = crate::outbox::DrainPolicy::default().poll_interval;
+        assert_eq!(poll, std::time::Duration::from_secs(1));
+        let db = Db::open_in_memory().unwrap();
+        db.migrate().unwrap();
+        db.enqueue_outbox(&row_for(1, 7)).unwrap();
+        for jitter in [0, 1, 2, u64::MAX] {
+            assert!(db.mark_outbox_sending_at(&[1u8; 16], 1_000).unwrap());
+            assert!(db.mark_outbox_failed(&[1u8; 16], 1_000, jitter).unwrap());
+            let next = db.get_outbox(&[1u8; 16]).unwrap().unwrap().next_attempt_at;
+            assert!(next <= 1_000 + 3, "jitter {jitter}: next {next}");
+            assert!(
+                next - 1_000 + poll.as_secs() as i64 <= RETRY_CYCLE_TARGET_SECS,
+                "jitter {jitter}"
+            );
         }
     }
 }

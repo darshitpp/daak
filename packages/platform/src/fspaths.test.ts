@@ -13,6 +13,7 @@ vi.mock('@daak/rn-fspaths', () => ({
   },
 }));
 
+import { TurboModuleRegistry } from 'react-native';
 import NativeDaakFsPaths from '@daak/rn-fspaths';
 import {
   chooseDownloadFolder,
@@ -23,6 +24,17 @@ import {
   openFile,
   sweepPickedCopies,
 } from './fspaths';
+
+// The share module. A test reads the order of its thumbnail and the delete.
+const calls: string[] = [];
+const shareModule = {
+  makeThumbnail: vi.fn(async (p: string) => {
+    calls.push(`thumb ${p}`);
+    return 'file:///t.jpg';
+  }),
+};
+vi.spyOn(TurboModuleRegistry, 'get').mockImplementation(((name: string) =>
+  name === 'DaakShare' ? shareModule : null) as typeof TurboModuleRegistry.get);
 
 const native = vi.mocked(NativeDaakFsPaths);
 // The folder methods are plain mocks at run time. A test removes one, because
@@ -80,6 +92,32 @@ describe('folder picker facade', () => {
     expect(folderMocks.folderStats).toHaveBeenCalledWith('/d');
   });
 
+  it('the facade passes the list through and still works when native returns no list', async () => {
+    const list = [{ path: 'a.txt', size: 1 }, { path: 'pics/b.jpg', size: 2 }];
+    folderMocks.folderStats.mockResolvedValueOnce({ files: 5000, bytes: 99, list });
+    await expect(folderStats('/d')).resolves.toEqual({ files: 5000, bytes: 99, list });
+    // An old native build gives no list. The answer then has no list key.
+    folderMocks.folderStats.mockResolvedValueOnce({ files: 3, bytes: 99 });
+    const old = await folderStats('/d');
+    expect(old).toEqual({ files: 3, bytes: 99 });
+    expect(old).not.toHaveProperty('list');
+  });
+
+  it('the facade drops a list entry that is not a clean relative path', async () => {
+    const list = [
+      { path: 'ok/a.txt', size: 1 },
+      { path: '../up.txt', size: 1 },
+      { path: 'a/../b.txt', size: 1 },
+      { path: '/abs.txt', size: 1 },
+      { path: 'a//b.txt', size: 1 },
+      { path: './c.txt', size: 1 },
+      { path: '', size: 1 },
+      { path: 'bad-size.txt', size: -1 },
+    ];
+    folderMocks.folderStats.mockResolvedValueOnce({ files: 8, bytes: 8, list });
+    await expect(folderStats('/d')).resolves.toEqual({ files: 8, bytes: 8, list: [{ path: 'ok/a.txt', size: 1 }] });
+  });
+
   it('folderStats returns null when the native call rejects', async () => {
     folderMocks.folderStats.mockRejectedValueOnce(new Error('boom'));
     await expect(folderStats('/d')).resolves.toBeNull();
@@ -98,6 +136,23 @@ describe('folder picker facade', () => {
     expect(folderMocks.discardPickedCopy).toHaveBeenCalledWith('/c');
     folderMocks.discardPickedCopy.mockRejectedValueOnce(new Error('boom'));
     await expect(discardPickedCopy('/c')).resolves.toBeUndefined();
+  });
+
+  it('discardPickedCopy makes the thumbnail first, then deletes the copy', async () => {
+    calls.length = 0;
+    folderMocks.discardPickedCopy.mockImplementationOnce(async (p: string) => { calls.push(`delete ${p}`); });
+    await discardPickedCopy('/c/daak-send/u/a.jpg');
+    expect(calls).toEqual(['thumb /c/daak-send/u/a.jpg', 'delete /c/daak-send/u/a.jpg']);
+  });
+
+  it('discardPickedCopy still deletes when the thumbnail rejects or is null', async () => {
+    for (const bad of [() => Promise.reject(new Error('boom')), () => Promise.resolve(null)]) {
+      shareModule.makeThumbnail.mockImplementationOnce(bad as never);
+      folderMocks.discardPickedCopy.mockClear();
+      folderMocks.discardPickedCopy.mockResolvedValueOnce(undefined);
+      await discardPickedCopy('/c/daak-send/u/a.jpg');
+      expect(folderMocks.discardPickedCopy).toHaveBeenCalledWith('/c/daak-send/u/a.jpg');
+    }
   });
 
   it('sweepPickedCopies calls native and never rejects', async () => {

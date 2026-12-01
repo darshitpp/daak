@@ -10,8 +10,10 @@ import {
   initBackgroundSync,
   handleNotificationAction,
   initNotifications,
+  loadNotifyPrefs,
   materializeMedia,
   notifyFailedSend,
+  notificationThumbsAvailable,
   onNotificationAction,
   presentShare,
   realReceiveDeps,
@@ -21,19 +23,48 @@ import {
   startTransferForeground,
   stopTransferForeground,
   sweepPickedCopies,
+  updateTransferForeground,
+  finishTransferForeground,
   syncShortcutTargets,
 } from '@daak/platform';
-import type { DaakEngine, InboxEntry } from '@daak/core';
+import type { DaakEngine, InboxEntry, TransferSummary } from '@daak/core';
 import type { BatchDriver, InboundShareItem } from '@daak/platform';
 // A deep import: actions.ts imports nothing, so it is safe on mobile. The
 // package barrel is the TurboModule and is not needed here.
 import { failedSendNotice, failureKey, receivedFolders, receivedText } from '@daak/rn-notify/js/actions';
 import type { ReceivedPlaces } from '@daak/rn-notify/js/actions';
+// A deep import: notifyTitle.ts imports only a type. A test that mocks the
+// @daak/platform barrel still runs the real title tracker.
+import { createTransferTitle } from '@daak/platform/src/notifyTitle';
+import { createTransferProgress, fileCount, type TransferNames } from '@daak/platform/src/notifyProgress';
 import { isLibraryPath } from '@daak/ui';
 import { onReceived } from './shareNotifier';
+// A deep import, so a test can give the thumbnail without the native decode.
+import { notificationThumb } from '@daak/platform/src/thumbnail';
 import { libraryOf, photosHost } from './photosHost';
 
+// Final review A2: `Engine::cancel` sends no event, so the transfer
+// notification does not learn about an in-app Stop. Every UI cancel goes
+// through this one engine object. So the wrapper below forgets the transfer
+// after the cancel resolves. A failed cancel keeps the notification.
+// startEngine sets the hook.
+let forgetCanceledTransfer: (transferId: string) => void = () => {};
+
+/**
+ * Wrap `target.cancel` in place. After a cancel resolves, `after(id)` runs. A
+ * rejected cancel does not run it. The object stays the same object, so every
+ * caller and every test that holds it sees the wrapper.
+ */
+export function forgetAfterCancel(target: DaakEngine, after: (transferId: string) => void): void {
+  const cancel = target.cancel.bind(target);
+  target.cancel = async (transferId) => {
+    await cancel(transferId);
+    after(transferId);
+  };
+}
+
 export const engine: DaakEngine = createEngine();
+forgetAfterCancel(engine, (id) => forgetCanceledTransfer(id));
 
 // R91/R42: host-side SAS fan-out. PairingFlow (apps/mobile/src/PairingFlow.tsx)
 // subscribes while the Pair tab is open; the ONE engine.on inside startEngine
@@ -204,6 +235,17 @@ export function startEngineOnce(): Promise<void> {
  * settles, if the delay is ever felt.
  */
 async function notifyAfterRelocate(engine: DaakEngine, entry: InboxEntry): Promise<void> {
+  // Final review 3: one devices() read serves the thumbnail and the share line.
+  let devicesRead: ReturnType<DaakEngine['devices']> | undefined;
+  const reads = {
+    listThread: (...a: Parameters<DaakEngine['listThread']>) => engine.listThread(...a),
+    devices: () => (devicesRead ??= engine.devices()),
+  };
+  // Task 3: the thumbnail of a received photo or video, for the iOS content
+  // extension. Always on. It is made BEFORE the move: a file moved to Photos
+  // is outside the makeThumbnail roots. It never throws, and the native decode
+  // ends within 5 s. Android decodes savedPaths in the native post itself.
+  const thumbnailPath = Platform.OS === 'ios' ? await iosNotificationThumb(reads, entry) : null;
   // The event entry holds the folder roots from before the move. An old
   // engine sends no roots, so its files are loose.
   const moved = await relocateReceivedFiles(engine, {
@@ -219,12 +261,54 @@ async function notifyAfterRelocate(engine: DaakEngine, entry: InboxEntry): Promi
   await onReceived(moved ? { ...entry, savedPaths: moved } : entry, count, Date.now(), {
     text,
     // Only a tagged entry shows the name, so only it pays for the lookup.
-    deviceName: entry.share ? await senderName(engine, entry.peerDeviceId) : undefined,
+    deviceName: entry.share ? await senderName(reads, entry.peerDeviceId) : undefined,
+    thumbnailPath,
   });
 }
 
+/**
+ * The iOS notification thumbnail, or null. Final review 3: the decode runs only
+ * when a banner can show it. "Arrival" off posts no banner. A build with no App
+ * Group (the free-team .ipa) has no content extension that can read it. Never
+ * throws.
+ */
+async function iosNotificationThumb(
+  reads: Parameters<typeof notificationThumb>[0],
+  entry: InboxEntry,
+): Promise<string | null> {
+  try {
+    if (!(await loadNotifyPrefs()).arrival) return null;
+    if (!(await notificationThumbsAvailable())) return null;
+    return await notificationThumb(reads, entry);
+  } catch {
+    // A banner with no thumbnail, never a lost banner.
+    return null;
+  }
+}
+
+/**
+ * The device name, the file name and the file count of one running transfer,
+ * for the notification and the Live Activity. A transfer of more than one
+ * item shows the file count. A transfer with no row (a direct send) gives
+ * empty names and 0 files.
+ */
+export async function transferNames(
+  engine: DaakEngine,
+  transferId: string,
+  row: TransferSummary | undefined,
+): Promise<TransferNames> {
+  if (!row) return { deviceName: '', fileName: '', itemCount: 0 };
+  const itemCount = fileCount(row);
+  const deviceName = (await senderName(engine, row.peerDeviceId)) ?? '';
+  // A text transfer has one item, so a count above 1 is files (see fileCount).
+  if (row.itemCount !== 1) return { deviceName, fileName: `${row.itemCount} files`, itemCount };
+  const page = await engine.listThread(row.peerDeviceId, { limit: 200 });
+  const item = page.items.find((i) => i.transferId === transferId);
+  return { deviceName, fileName: item?.type === 'text' ? 'Text' : (item?.name ?? ''), itemCount };
+}
+
 /** The name of the sender, for the line of a batched share. Never throws. */
-async function senderName(engine: DaakEngine, peerDeviceId: string): Promise<string | undefined> {
+async function senderName(engine: Pick<DaakEngine, 'devices'>, peerDeviceId: string): Promise<string | undefined> {
   try {
     return (await engine.devices()).find((d) => d.deviceId === peerDeviceId)?.name;
   } catch {
@@ -318,24 +402,44 @@ export async function startEngine(): Promise<void> {
   // right: two live subscriptions for two unrelated reasons is the shape that
   // turns into N per remount.
   unsubscribeEngine?.();
-  // A foreground-service start per progress event would be one OS start per
-  // chunk, so membership is tracked here rather than in the handler. Cleared on
-  // any terminal transfer event, which is the only place it can be wrong: a
-  // transfer that ends without done/failed leaves the service up. That is a
-  // stale notification, not a lost send, and a stop() would race the next
-  // transfer's start(). R87: this note used to call the tracking a boolean
-  // latch and a per-transfer refcount future work, which is what the next
-  // paragraph says is already done; a reader taking it at face value restores
-  // the boolean.
-  // A SET, not a boolean, because concurrent transfers already arrive: the
-  // outbox drains rows in a loop and several peers can be online at once. One
-  // shared boolean let A's done stop the service while B was still sending,
-  // leaving B unprotected until its next chunk -- the whole stall, on a peer
-  // that has gone quiet. Start on 0 -> 1, stop on 1 -> 0; the OS sees one start
-  // per overlap window rather than one per chunk. A transfer that ends
-  // without done/failed leaves its id in the set, which is a stale
-  // notification and not a lost send (the outbox retries).
-  const inFlight = new Set<string>();
+  // The foreground service follows the running transfers. createTransferTitle
+  // tracks them and reports the title only when it changes, so the OS sees one
+  // start for each change and not one for each chunk. A SET of transfers, not a
+  // boolean: the outbox drains rows in a loop and several peers can be online
+  // at once, so A's done must not stop the service while B still runs.
+  // A title is a start: a second start on a running service replaces its
+  // notification. `null` is the stop. The progress event has no direction, so
+  // the engine row gives it. Both the sender and the receiver set their row
+  // to `active` before the first progress event.
+  // ONE row lookup for each running transfer. The title and the progress
+  // line both read it. A terminal event forgets it.
+  const activeRows = new Map<string, Promise<TransferSummary | undefined>>();
+  const activeRow = (id: string) => {
+    let row = activeRows.get(id);
+    if (!row) {
+      row = engine.listTransfers({ state: 'active' }).then((all) => all.find((t) => t.transferId === id));
+      activeRows.set(id, row);
+    }
+    return row;
+  };
+  const transferTitle = createTransferTitle({
+    direction: async (id) => (await activeRow(id))?.direction ?? 'out',
+    onTitle: (title) => void (title === null ? stopTransferForeground() : startTransferForeground(title)),
+  });
+  // The progress line of the same notification: the device name, the file
+  // name, the bytes, and the file count. The iOS Live Activity shows the
+  // count. The row cache gives it. The native side passes one update each
+  // second, computes the speed, and cleans the names.
+  const transferProgress = createTransferProgress({
+    describe: async (id) => transferNames(engine, id, await activeRow(id)),
+    onProgress: updateTransferForeground,
+    onFinish: finishTransferForeground,
+  });
+  forgetCanceledTransfer = (id) => {
+    transferTitle.forget(id);
+    transferProgress.forget(id);
+    activeRows.delete(id);
+  };
   driver ??= createBatchDriver({
     engine,
     // `release` gives back the Android read grants of the sources when a plan
@@ -387,16 +491,9 @@ export async function startEngine(): Promise<void> {
     // R42/GAP 3: the plan's wireBackground opens a SECOND engine.on to do this.
     // It lives here, on the ONE subscription, for the reason every other branch
     // is here. Android only; iOS resolves both as no-ops natively.
-    if (e.type === 'transfer.progress' && !inFlight.has(e.transferId)) {
-      inFlight.add(e.transferId);
-      if (inFlight.size > 1) return;
-      void startTransferForeground('Sending with Daak');
-    }
-    if (e.type === 'transfer.done' || e.type === 'transfer.failed') {
-      if (inFlight.delete(e.transferId) && inFlight.size === 0) {
-        void stopTransferForeground();
-      }
-    }
+    transferTitle(e);
+    transferProgress(e);
+    if (e.type === 'transfer.done' || e.type === 'transfer.failed') activeRows.delete(e.transferId);
     // Task 12: the failed-send banner, on the ONE subscription.
     if (e.type === 'transfer.failed') void notifyFailedOnce(engine, e.transferId);
   });

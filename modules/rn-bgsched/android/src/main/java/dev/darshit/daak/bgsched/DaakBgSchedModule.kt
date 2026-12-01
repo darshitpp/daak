@@ -82,8 +82,32 @@ class DaakBgSchedModule(private val ctx: ReactApplicationContext) :
     promise.resolve(null)
   }
 
+  /**
+   * The progress of one transfer, for the notification. DaakSyncService
+   * passes at most one update each second and ignores it when the service
+   * does not run. The names come from a peer: NotifyText cleans them.
+   * `itemCount` is for the iOS Live Activity. The notification ignores it.
+   */
+  override fun updateForegroundSync(
+      transferId: String,
+      deviceName: String,
+      fileName: String,
+      bytesDone: Double,
+      bytesTotal: Double,
+      @Suppress("UNUSED_PARAMETER") itemCount: Double,
+  ) {
+    DaakSyncService.progress(
+        ctx, transferId, deviceName, fileName, bytesDone.toLong(), bytesTotal.toLong())
+  }
+
+  /** The iOS Live Activity uses this call. The notification has no file count. */
+  override fun finishForegroundSync(@Suppress("UNUSED_PARAMETER") transferId: String) {}
+
   override fun stopForegroundSync(promise: Promise) {
     DaakDrainWorker.setTransferActive(ctx, false)
+    // BEFORE stopService: a start that comes before onDestroy must use
+    // startForegroundService again (ServiceRunState).
+    DaakSyncService.markStopping()
     ctx.stopService(Intent(ctx, DaakSyncService::class.java))
     promise.resolve(null)
   }

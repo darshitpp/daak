@@ -5,8 +5,7 @@ import UniformTypeIdentifiers
 // writes bytes/text into the App Group inbox and wakes the host. The Rust engine
 // encrypts and sends from the host side.
 private let kDarwinShareInboxChanged = "dev.darshit.daak.share.inbox.changed"
-private let kAppGroup = "group.dev.darshit.daak"
-private let kInboxDir = "share-inbox"
+// The App Group names live in Daak/DaakAppGroup.swift. This target compiles it.
 private let kBatchDir = "batches"
 
 final class ShareViewController: UIViewController {
@@ -18,9 +17,9 @@ final class ShareViewController: UIViewController {
   private func ingest() async {
     guard let ext = extensionContext,
           let container = FileManager.default
-            .containerURL(forSecurityApplicationGroupIdentifier: kAppGroup)
+            .containerURL(forSecurityApplicationGroupIdentifier: DaakAppGroup.identifier)
     else { return finish() }
-    let inbox = container.appendingPathComponent(kInboxDir, isDirectory: true)
+    let inbox = container.appendingPathComponent(DaakAppGroup.shareInboxDir, isDirectory: true)
     // No inbox, no share. Falling through would write an empty batch and tell
     // the user a file was shared when nothing was staged anywhere.
     do {

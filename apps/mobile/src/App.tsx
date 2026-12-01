@@ -5,6 +5,7 @@ import {
   BackgroundHint,
   EngineProvider,
   Note,
+  SheetProvider,
   ToastProvider,
   type BlockerHost,
   type IncompatiblePeer,
@@ -20,6 +21,7 @@ import {
   discardPickedCopy,
   folderStats,
   isMedia,
+  makeThumbnail,
   appInfo,
   deviceInfo,
   copyToClipboard,
@@ -37,7 +39,7 @@ import {
 import { OnboardingFlow } from './OnboardingFlow';
 import { PairingFlow } from './PairingFlow';
 import { BackgroundSyncNotice } from './BackgroundSyncNotice';
-import { attachedMedia, batchHost, pickAttachedFiles, pickAttachedFolder } from './SendFlow';
+import { attachedAlbums, attachedMedia, batchHost, pickAttachedAnything, pickAttachedFiles, pickAttachedFolder } from './SendFlow';
 import { mobileInboxActions } from './inbox-actions';
 import { onDeepLink, type DeepLink } from './deeplink';
 import { peerOfPayload } from './notification-route';
@@ -85,6 +87,8 @@ export default function App() {
   // the pair slot, so re-implementing either here would be a second route
   // table.
   const [link, setLink] = useState<DeepLink>({ kind: 'none' });
+  // The native module does not change while the app runs. Read it once.
+  const albums = useMemo(() => attachedAlbums(), []);
   // R42p: the download folder. VERBS only -- the row owns the state.
   const downloadFolder = {
     load: downloadFolderName,
@@ -364,6 +368,8 @@ export default function App() {
       <EngineProvider engine={engine}>
         {/* The phone design shows the toast as a full-width bar. */}
         <ToastProvider layout="bar">
+        {/* Draws each Sheet over the whole window. Without it a sheet draws inside its bubble. */}
+        <SheetProvider>
         {fault === null ? null : (
           <View style={{ padding: 16, paddingBottom: 0 }}>
             <Note
@@ -433,10 +439,20 @@ export default function App() {
           // The paperclip menu: Files or Folder. A folder is copied first, and
           // the composer discards the copy after the send.
           onPickFolder={pickAttachedFolder}
+          // iOS: one Files or Folders row (a UIDocumentPickerViewController for
+          // items and folders). Android keeps the Files row and the Folder row:
+          // ACTION_OPEN_DOCUMENT cannot return a folder, and
+          // ACTION_OPEN_DOCUMENT_TREE cannot return a file.
+          pickFilesOrFolders={Platform.OS === 'ios' ? pickAttachedAnything : undefined}
           media={attachedMedia}
+          // The album picker of the Photos or Videos row. Absent until the native album methods exist.
+          albums={albums}
           batch={batchHost}
           folderStats={folderStats}
           discardPickedCopy={discardPickedCopy}
+          // The thumbnail of a photo or a video row. It resolves null until
+          // the native decoder exists, so the thread shows tiles.
+          makeThumbnail={makeThumbnail}
           inboxActions={mobileInboxActions}
           // The prototype's "...isn't showing? See what to check" affordances,
           // on the Devices tab and in Settings. This is the ONLY thing that
@@ -477,6 +493,7 @@ export default function App() {
           settingsHost={settingsHost}
         />
         ) : null}
+        </SheetProvider>
         </ToastProvider>
       </EngineProvider>
     </SafeAreaView>

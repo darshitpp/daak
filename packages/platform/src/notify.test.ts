@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@daak/rn-notify', () => ({
   default: {
@@ -28,6 +28,7 @@ import {
   initNotifications,
   notifyFailedSend,
   notifyReceived,
+  notificationThumbsAvailable,
   onNotificationAction,
 } from './notify';
 
@@ -71,6 +72,15 @@ describe('notifyReceived', () => {
   });
 
   // D1: iOS groups the notifications of one share by the thread identifier.
+  it('notifyReceived puts options.thumbnailPath in the payload, and no key without it', async () => {
+    await notifyReceived(entry, null, { thumbnailPath: 'file:///c/thumbs/0123456789abcdef0123456789abcdef.jpg' });
+    expect(JSON.parse(native.post.mock.calls[0]?.[4] as string).thumbnailPath).toBe(
+      'file:///c/thumbs/0123456789abcdef0123456789abcdef.jpg',
+    );
+    await notifyReceived(entry, null, { thumbnailPath: null });
+    expect(JSON.parse(native.post.mock.calls[1]?.[4] as string)).not.toHaveProperty('thumbnailPath');
+  });
+
   it('notifyReceived passes options.thread as the seventh argument', async () => {
     await notifyReceived(entry, null, { key: 'share:abc', silent: true, thread: 'share:abc' });
     expect(native.post.mock.calls[0]?.[6]).toBe('share:abc');
@@ -379,5 +389,30 @@ describe('notifyFailedSend', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     await expect(notifyFailedSend(notice)).resolves.toBeUndefined();
     warn.mockRestore();
+  });
+});
+
+// Final review 3: the iOS content extension reads the thumbnail from the App
+// Group only. A free-team build has no App Group, so the host skips the decode.
+describe('notificationThumbsAvailable', () => {
+  type WithGroup = typeof native & { hasAppGroup?: () => Promise<boolean> };
+  const mod = native as WithGroup;
+  afterEach(() => {
+    delete mod.hasAppGroup;
+  });
+
+  it('gives the answer of the native module', async () => {
+    mod.hasAppGroup = vi.fn(async () => true);
+    await expect(notificationThumbsAvailable()).resolves.toBe(true);
+    mod.hasAppGroup = vi.fn(async () => false);
+    await expect(notificationThumbsAvailable()).resolves.toBe(false);
+  });
+
+  it('gives false for an old native build with no method, and for a rejection', async () => {
+    await expect(notificationThumbsAvailable()).resolves.toBe(false);
+    mod.hasAppGroup = vi.fn(async () => {
+      throw new Error('bridge');
+    });
+    await expect(notificationThumbsAvailable()).resolves.toBe(false);
   });
 });

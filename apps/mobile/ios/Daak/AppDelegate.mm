@@ -39,6 +39,12 @@
   // registration the real one, so a second, no-op owner silently wins.
   [DaakBgLaunch install];
 
+  // The transfer Live Activity. It observes the rn-bgsched ForegroundSync
+  // calls, and it ends a stale activity from an earlier launch. Before iOS
+  // 16.2 it does nothing. With no widget extension embedded (the release .ipa)
+  // the request fails, and the gate stays off.
+  [DaakLiveActivityFeed install];
+
   return [super application:application didFinishLaunchingWithOptions:launchOptions];
 }
 

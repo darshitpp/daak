@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!--
+    The DEVICE build uses this file only when DAAK_EMBED_PAID_TARGETS = YES.
+    The setting selects it through DAAK_APP_ENTITLEMENTS_YES in
+    Daak.xcodeproj/project.pbxproj. A free Apple team grants no App Group.
+    So the setting stays NO for the release .ipa until a paid team exists.
+    With NO, the build uses Daak.entitlements, which has no App Group.
+  -->
+  <key>com.apple.security.application-groups</key>
+  <array>
+    <string>group.dev.darshit.daak</string>
+  </array>
+</dict>
+</plist>

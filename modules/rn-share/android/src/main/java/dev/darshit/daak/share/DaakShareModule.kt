@@ -3,6 +3,12 @@ package dev.darshit.daak.share
 import android.app.Activity
 import android.content.ClipData
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.ext.SdkExtensions
@@ -13,31 +19,51 @@ import android.system.ErrnoException
 import android.system.OsConstants
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.facebook.react.bridge.*
 import com.facebook.react.module.annotations.ReactModule
+import com.facebook.react.modules.core.PermissionAwareActivity
+import com.facebook.react.modules.core.PermissionListener
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileNotFoundException
 import java.io.FileOutputStream
 import java.io.IOException
 import java.util.UUID
+import java.util.concurrent.Callable
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.SynchronousQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 import kotlin.math.ceil
 import org.json.JSONArray
 import org.json.JSONObject
 
 @ReactModule(name = DaakShareModule.NAME)
-class DaakShareModule(private val ctx: ReactApplicationContext) : NativeDaakShareSpec(ctx), ActivityEventListener {
+class DaakShareModule(private val ctx: ReactApplicationContext) :
+    NativeDaakShareSpec(ctx), ActivityEventListener, LifecycleEventListener {
   companion object {
     const val NAME = "DaakShare"
     private const val PICK = 4711
     private const val PICK_FOLDER = 4712
     private const val PICK_MEDIA = 4713
+    // The request code of the album permission request.
+    private const val PERM_ALBUMS = 4714
     // The photo picker allows up to 5000 items. The JSON size follows this cap.
     private const val MAX_MEDIA = 5000
     // Room for the file system, on top of the size of one item. A copy that
     // grows past the reported size plus this margin stops.
     private const val MATERIALIZE_MARGIN = 16L * 1024 * 1024
+    // At most this count of thumbnail decodes run at one time, also after a deadline.
+    private const val MAX_DECODES = 3
+    // An open album permission request older than this is stale. A new
+    // request replaces it (the activity can be recreated during the dialog).
+    private const val ALBUM_REQUEST_MAX_AGE_MS = 60_000L
+    /** At most 4 album covers build at one time, and the list waits 4 s for them. */
+    private const val ALBUM_COVER_THREADS = 4
+    private const val ALBUM_COVER_BUDGET_MS = 4_000L
   }
 
   private var pickPromise: Promise? = null
@@ -50,9 +76,41 @@ class DaakShareModule(private val ctx: ReactApplicationContext) : NativeDaakShar
   /** One item of the picked tree. `parts` is the path below the picked folder. */
   private class Entry(val uri: Uri, val id: String, val parts: List<String>, val isDir: Boolean, val size: Long)
 
-  init { ctx.addActivityEventListener(this) }
+  init {
+    ctx.addActivityEventListener(this)
+    ctx.addLifecycleEventListener(this)
+  }
 
   override fun getName() = NAME
+
+  override fun onHostResume() = Unit
+
+  override fun onHostPause() = Unit
+
+  /**
+   * The activity is gone. A rotation during the album permission dialog
+   * recreates it, and the answer of the dialog never comes. Resolve the open
+   * request with the current grants, so the caller does not wait forever.
+   */
+  override fun onHostDestroy() {
+    albumRequest.take()?.resolve(albumState())
+  }
+
+  override fun invalidate() {
+    ctx.removeLifecycleEventListener(this)
+    albumRequest.take()?.resolve(albumState())
+    super.invalidate()
+  }
+
+  /**
+   * The merged picker of files and folders is iOS only (Task 11). The RN
+   * codegen gives the optional method an empty Java body, and a call to it
+   * then never settles. So the module rejects at once. The message holds no
+   * path.
+   */
+  override fun pickFilesOrFolders(promise: Promise) {
+    promise.reject("E_UNSUPPORTED", "This picker is not available on Android.")
+  }
 
   override fun present(text: String?, urls: ReadableArray?, mime: String?, promise: Promise) {
     val activity = currentActivity ?: return promise.reject("E_NO_ACTIVITY", "no foreground activity")
@@ -209,6 +267,456 @@ class DaakShareModule(private val ctx: ReactApplicationContext) : NativeDaakShar
       }
       promise.resolve(null)
     }
+  }
+
+  /**
+   * At most MAX_DECODES decodes run at one time. A decode that passes its
+   * deadline is not stopped, because BitmapFactory and MediaMetadataRetriever
+   * do not stop on an interrupt. It keeps its slot until it really ends, so a
+   * peer that sends slow files cannot start more decodes than the cap.
+   */
+  private val decodeGate = DecodeGate(MAX_DECODES)
+
+  /** A fixed pool the size of the cap. It has no queue: a full pool rejects. */
+  private val thumbPool = ThreadPoolExecutor(
+      MAX_DECODES, MAX_DECODES, 0L, TimeUnit.MILLISECONDS, SynchronousQueue(),
+      { r -> Thread(r, "daak-thumb").apply { isDaemon = true } },
+      ThreadPoolExecutor.AbortPolicy())
+
+  /**
+   * A JPEG thumbnail of `path` in `<cacheDir>/thumbs`, as a `file://` URI, or
+   * null. The rules are in ThumbPath. Each failure resolves null, so the UI
+   * shows the extension tile. This never rejects and logs nothing, because a
+   * path is user data.
+   */
+  override fun makeThumbnail(path: String, promise: Promise) {
+    // At the cap, resolve null at once: the UI shows the tile.
+    if (!decodeGate.tryEnter()) return promise.resolve(null)
+    val job = try {
+      thumbPool.submit(Callable {
+        try { thumbnail(path) } finally { decodeGate.leave() }
+      })
+    } catch (_: RejectedExecutionException) {
+      decodeGate.leave()
+      return promise.resolve(null)
+    }
+    thread(name = "daak-thumb-wait") {
+      val result = try {
+        job.get(5, TimeUnit.SECONDS)
+      } catch (_: Throwable) {
+        // The decode keeps its slot until it ends (see decodeGate).
+        null
+      }
+      promise.resolve(result)
+    }
+  }
+
+  /**
+   * JS calls it on iOS and macOS only: the Android post decodes savedPaths
+   * itself. The codegen body of an optional method never settles (rule B4),
+   * so this override deletes nothing and resolves at once.
+   */
+  override fun discardThumbnail(path: String, promise: Promise) = promise.resolve(null)
+
+  /** The tokens that pickMedia and albumRefs gave out. Only these decode as a token. */
+  private val givenTokens = GivenTokens(20_000)
+
+  private fun thumbnail(path: String): String? {
+    try {
+      // A token that this module gave out is a content URI. Any other string
+      // goes to the path rules below.
+      if (givenTokens.contains(path)) {
+        return tokenThumbnail(path, File(ctx.cacheDir, "thumbs").apply { mkdirs() })
+      }
+      // The receive store (its `staging` dir is below it) and the picked copies.
+      val sendRoot = File(ctx.cacheDir, "daak-send")
+      val roots = listOf(File(ctx.filesDir, "daak/downloads"), sendRoot)
+      val dir = File(ctx.cacheDir, "thumbs").apply { mkdirs() }
+      // A copy under daak-send has a name from its path alone. The check is
+      // lexical, so it runs before any file is read.
+      val sendName = ThumbPath.sendCopyName(path, sendRoot)
+      val file = ThumbPath.resolve(path, roots)
+      if (file == null) {
+        // The copy is deleted after the send. Its thumbnail stays.
+        if (sendName == null) return null
+        val kept = File(dir, sendName)
+        if (!kept.isFile || kept.length() <= 0) return null
+        kept.setLastModified(System.currentTimeMillis())
+        return Uri.fromFile(kept).toString()
+      }
+      val size = file.length()
+      val kind = ThumbPath.sniff(readHeader(file)) ?: return null
+      val name = sendName ?: ThumbPath.cacheName(file.path, size, file.lastModified())
+      val out = File(dir, name)
+      if (out.isFile && out.length() > 0) {
+        // The sweep deletes a thumbnail that nobody used for 7 days.
+        out.setLastModified(System.currentTimeMillis())
+        return Uri.fromFile(out).toString()
+      }
+      val bitmap = when (kind) {
+        ThumbPath.Kind.IMAGE -> if (size > ThumbPath.MAX_IMAGE_BYTES) null else decodeImage(file)
+        ThumbPath.Kind.VIDEO -> decodePoster(file)
+      } ?: return null
+      val tmp = File(dir, "$name.${UUID.randomUUID()}.tmp")
+      try {
+        val written = FileOutputStream(tmp).use { bitmap.compress(Bitmap.CompressFormat.JPEG, 70, it) }
+        if (!written || !tmp.renameTo(out)) return null
+      } finally {
+        tmp.delete()
+        bitmap.recycle()
+      }
+      ThumbPath.trim(dir, ThumbPath.THUMB_DIR_CAP_BYTES, out)
+      return Uri.fromFile(out).toString()
+    } catch (_: Throwable) {
+      // OutOfMemoryError too: a failed decode shows the tile and never stops the app.
+      return null
+    }
+  }
+
+  /**
+   * The thumbnail of a picker token, as a `file://` URI, or null. The caller
+   * checked that this module gave the token out. The decode is small: no
+   * full-size bitmap is made.
+   */
+  private fun tokenThumbnail(token: String, dir: File): String? {
+    try {
+      val out = File(dir, ThumbPath.tokenCacheName(token))
+      if (out.isFile && out.length() > 0) {
+        out.setLastModified(System.currentTimeMillis())
+        return Uri.fromFile(out).toString()
+      }
+      val uri = Uri.parse(token)
+      val mime = ctx.contentResolver.getType(uri) ?: ""
+      val bitmap = (if (mime.startsWith("video/")) tokenPoster(uri) else tokenImage(uri)) ?: return null
+      val tmp = File(dir, "${out.name}.${UUID.randomUUID()}.tmp")
+      try {
+        val written = FileOutputStream(tmp).use { bitmap.compress(Bitmap.CompressFormat.JPEG, 70, it) }
+        if (!written || !tmp.renameTo(out)) return null
+      } finally {
+        tmp.delete()
+        bitmap.recycle()
+      }
+      ThumbPath.trim(dir, ThumbPath.THUMB_DIR_CAP_BYTES, out)
+      return Uri.fromFile(out).toString()
+    } catch (_: Throwable) {
+      return null
+    }
+  }
+
+  /** An image token: the system thumbnail on API 29 and later, else a sampled stream decode. */
+  private fun tokenImage(uri: Uri): Bitmap? {
+    if (Build.VERSION.SDK_INT >= 29) {
+      try {
+        val bmp = ctx.contentResolver.loadThumbnail(uri, android.util.Size(ThumbPath.MAX_SIDE, ThumbPath.MAX_SIDE), null)
+        return fit(bmp)
+      } catch (_: Throwable) {
+        // Fall through to the stream decode.
+      }
+    }
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+    if (ThumbPath.tooLarge(bounds.outWidth, bounds.outHeight)) return null
+    val opts = BitmapFactory.Options().apply {
+      inSampleSize = ThumbPath.sampleSize(bounds.outWidth, bounds.outHeight)
+    }
+    val decoded = ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) } ?: return null
+    val degrees = try {
+      ctx.contentResolver.openInputStream(uri)?.use { exifDegrees(it) } ?: 0
+    } catch (_: Throwable) { 0 }
+    return orient(fit(decoded), degrees)
+  }
+
+  /** A video token: the poster frame, scaled. */
+  private fun tokenPoster(uri: Uri): Bitmap? {
+    val retriever = MediaMetadataRetriever()
+    try {
+      retriever.setDataSource(ctx, uri)
+      val w = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+      val h = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+      if (ThumbPath.tooLarge(w, h)) return null
+      val frame = if (Build.VERSION.SDK_INT >= 27) {
+        retriever.getScaledFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+            ThumbPath.MAX_SIDE, ThumbPath.MAX_SIDE)
+      } else {
+        retriever.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+      } ?: return null
+      return fit(frame)
+    } finally {
+      retriever.release()
+    }
+  }
+
+  private fun readHeader(file: File): ByteArray {
+    val header = ByteArray(12)
+    var n = 0
+    file.inputStream().use { input ->
+      while (n < header.size) {
+        val got = input.read(header, n, header.size - n)
+        if (got < 0) break
+        n += got
+      }
+    }
+    return header.copyOf(n)
+  }
+
+  /** Bounds first, then a sampled decode, so a decompression bomb never gets a full-size buffer. */
+  private fun decodeImage(file: File): Bitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(file.path, bounds)
+    if (ThumbPath.tooLarge(bounds.outWidth, bounds.outHeight)) return null
+    val opts = BitmapFactory.Options().apply {
+      inSampleSize = ThumbPath.sampleSize(bounds.outWidth, bounds.outHeight)
+    }
+    val decoded = BitmapFactory.decodeFile(file.path, opts) ?: return null
+    return orient(fit(decoded), exifDegrees(file))
+  }
+
+  /** The first sync frame of a video. Only the poster frame is decoded. */
+  private fun decodePoster(file: File): Bitmap? {
+    val retriever = MediaMetadataRetriever()
+    try {
+      // A file descriptor, not a path: the extractor gets only the bytes of
+      // this one file and no path to resolve a reference to another file from.
+      FileInputStream(file).use { retriever.setDataSource(it.fd) }
+      val w = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+      val h = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+      if (ThumbPath.tooLarge(w, h)) return null
+      val frame = if (Build.VERSION.SDK_INT >= 27) {
+        retriever.getScaledFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+            ThumbPath.MAX_SIDE, ThumbPath.MAX_SIDE)
+      } else {
+        retriever.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+      } ?: return null
+      return fit(frame)
+    } finally {
+      retriever.release()
+    }
+  }
+
+  /** Scale so the long side is at most MAX_SIDE. */
+  private fun fit(bitmap: Bitmap): Bitmap {
+    val long = maxOf(bitmap.width, bitmap.height)
+    if (long <= ThumbPath.MAX_SIDE) return bitmap
+    val w = maxOf(1, bitmap.width * ThumbPath.MAX_SIDE / long)
+    val h = maxOf(1, bitmap.height * ThumbPath.MAX_SIDE / long)
+    val scaled = Bitmap.createScaledBitmap(bitmap, w, h, true)
+    if (scaled !== bitmap) bitmap.recycle()
+    return scaled
+  }
+
+  /** The EXIF rotation of a photo. A file with no EXIF gives 0. */
+  private fun exifDegrees(file: File): Int = try {
+    exifDegrees(ExifInterface(file.path))
+  } catch (_: Throwable) {
+    0
+  }
+
+  private fun exifDegrees(input: java.io.InputStream): Int = try {
+    exifDegrees(ExifInterface(input))
+  } catch (_: Throwable) {
+    0
+  }
+
+  private fun exifDegrees(exif: ExifInterface): Int = try {
+    when (exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+      ExifInterface.ORIENTATION_ROTATE_90 -> 90
+      ExifInterface.ORIENTATION_ROTATE_180 -> 180
+      ExifInterface.ORIENTATION_ROTATE_270 -> 270
+      else -> 0
+    }
+  } catch (_: Throwable) {
+    0
+  }
+
+  private fun orient(bitmap: Bitmap, degrees: Int): Bitmap {
+    if (degrees == 0) return bitmap
+    val turned = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height,
+        Matrix().apply { postRotate(degrees.toFloat()) }, true)
+    if (turned !== bitmap) bitmap.recycle()
+    return turned
+  }
+
+  // Albums (spec section 7). DaakAlbums holds the pure rules. Read access only.
+  // No call here logs a name, an id, or a URI.
+
+  /** The promise of the open album permission request. */
+  private val albumRequest = PendingRequest<Promise>(ALBUM_REQUEST_MAX_AGE_MS)
+
+  /** The answer of the album permission request. It reads the grants again. */
+  private val albumListener = PermissionListener { requestCode, _, _ ->
+    if (requestCode != PERM_ALBUMS) return@PermissionListener false
+    albumRequest.take()?.resolve(albumState())
+    true
+  }
+
+  /** The access state from the current grants. It never asks the user. */
+  private fun albumState(): String = try {
+    val sdk = Build.VERSION.SDK_INT
+    val granted = DaakAlbums.requested(sdk)
+      .filter { ContextCompat.checkSelfPermission(ctx, it) == PackageManager.PERMISSION_GRANTED }
+      .toSet()
+    DaakAlbums.state(sdk, granted)
+  } catch (_: Throwable) {
+    "denied"
+  }
+
+  /** The access state. It never asks the user. */
+  override fun albumAccess(promise: Promise) = promise.resolve(albumState())
+
+  /**
+   * Ask for read access through the current activity, then resolve the new
+   * state. With full access, or with no activity, or with a request that is
+   * open, it resolves the current state and asks nothing. A request that is
+   * open for more than 60 s is stale: this request replaces it, and the old
+   * promise resolves the current state.
+   */
+  override fun requestAlbumAccess(promise: Promise) {
+    UiThreadUtil.runOnUiThread {
+      val now = albumState()
+      val activity = currentActivity
+      val t = android.os.SystemClock.elapsedRealtime()
+      if (now == "full" || activity !is PermissionAwareActivity || albumRequest.isOpen(t)) {
+        promise.resolve(now)
+        return@runOnUiThread
+      }
+      albumRequest.open(promise, t)?.resolve(now)
+      try {
+        activity.requestPermissions(DaakAlbums.requested(Build.VERSION.SDK_INT), PERM_ALBUMS, albumListener)
+      } catch (_: Throwable) {
+        albumRequest.take()?.resolve(now)
+      }
+    }
+  }
+
+  /** The albums as JSON text. One album for each MediaStore bucket. `[]` without access. */
+  override fun listAlbums(promise: Promise) {
+    thread(name = "daak-albums") {
+      try {
+        if (albumState() == "denied") return@thread promise.resolve("[]")
+        val rows = queryMedia(null)
+        val covers = albumCovers(DaakAlbums.newestByBucket(rows))
+        val out = JSONArray()
+        for (a in DaakAlbums.group(rows)) {
+          val o = JSONObject().put("id", a.id).put("name", a.name).put("count", a.count).put("bytes", a.bytes)
+          covers[a.id]?.let { o.put("coverUri", it) }
+          out.put(o)
+        }
+        promise.resolve(out.toString())
+      } catch (_: Throwable) {
+        promise.reject("E_ALBUMS", "the albums could not be read")
+      }
+    }
+  }
+
+  /**
+   * The cover file URI of each bucket, from its newest item. At most 4 covers
+   * build at one time, and the wait ends after ALBUM_COVER_BUDGET_MS. A bucket
+   * whose cover fails or is not ready has no entry. This never throws.
+   */
+  private fun albumCovers(newest: Map<String, DaakAlbums.Row>): Map<String, String> {
+    val result = java.util.concurrent.ConcurrentHashMap<String, String>()
+    val pool = java.util.concurrent.Executors.newFixedThreadPool(ALBUM_COVER_THREADS) { r ->
+      Thread(r, "daak-album-cover").apply { isDaemon = true }
+    }
+    try {
+      val tasks = newest.map { (bucket, row) ->
+        Callable { albumCover(bucket, row)?.let { result[bucket] = it } }
+      }
+      pool.invokeAll(tasks, ALBUM_COVER_BUDGET_MS, TimeUnit.MILLISECONDS)
+    } catch (_: Throwable) {
+    } finally {
+      pool.shutdownNow()
+    }
+    return HashMap(result)
+  }
+
+  /** One cover: a JPEG of the item in `<cacheDir>/thumbs`, as a `file://` URI, or null. */
+  private fun albumCover(bucket: String, row: DaakAlbums.Row): String? {
+    try {
+      val dir = File(ctx.cacheDir, "thumbs").apply { mkdirs() }
+      val out = File(dir, DaakAlbums.coverName(bucket, row.id, row.video))
+      if (out.isFile && out.length() > 0) {
+        out.setLastModified(System.currentTimeMillis())
+        return Uri.fromFile(out).toString()
+      }
+      val base = if (row.video) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+      val uri = android.content.ContentUris.withAppendedId(base, row.id)
+      val raw = if (Build.VERSION.SDK_INT >= 29) {
+        ctx.contentResolver.loadThumbnail(uri, android.util.Size(ThumbPath.MAX_SIDE, ThumbPath.MAX_SIDE), null)
+      } else {
+        // API 26 to 28 have no loadThumbnail. The legacy thumbnail API stands in.
+        @Suppress("DEPRECATION")
+        if (row.video) MediaStore.Video.Thumbnails.getThumbnail(ctx.contentResolver, row.id, MediaStore.Video.Thumbnails.MINI_KIND, null)
+        else MediaStore.Images.Thumbnails.getThumbnail(ctx.contentResolver, row.id, MediaStore.Images.Thumbnails.MINI_KIND, null)
+      } ?: return null
+      val bitmap = fit(raw)
+      val tmp = File(dir, "${out.name}.${UUID.randomUUID()}.tmp")
+      try {
+        val written = FileOutputStream(tmp).use { bitmap.compress(Bitmap.CompressFormat.JPEG, 70, it) }
+        if (!written || !tmp.renameTo(out)) return null
+      } finally {
+        tmp.delete()
+        bitmap.recycle()
+      }
+      ThumbPath.trim(dir, ThumbPath.THUMB_DIR_CAP_BYTES, out)
+      return Uri.fromFile(out).toString()
+    } catch (_: Throwable) {
+      return null
+    }
+  }
+
+  /**
+   * The items of one bucket as media refs. Each token is a MediaStore content
+   * URI, so materialize copies it as it copies a picked item. Android has no
+   * iCloud, so skipICloud changes nothing. A bad id gives `[]`.
+   */
+  override fun albumRefs(albumId: String, skipICloud: Boolean, promise: Promise) {
+    thread(name = "daak-album-refs") {
+      try {
+        if (!DaakAlbums.validBucketId(albumId) || albumState() == "denied") return@thread promise.resolve("[]")
+        val out = JSONArray()
+        for (r in DaakAlbums.refs(queryMedia(albumId))) {
+          givenTokens.add(r.token)
+          out.put(JSONObject().put("token", r.token).put("name", r.name).put("size", r.size ?: JSONObject.NULL))
+        }
+        promise.resolve(out.toString())
+      } catch (_: Throwable) {
+        promise.reject("E_ALBUMS", "the album could not be read")
+      }
+    }
+  }
+
+  /**
+   * The image and video rows of MediaStore, of one bucket or of all buckets.
+   * Under partial access (API 34) MediaStore gives only the allowed items.
+   * The bucket id is a bound argument, never part of the SQL text.
+   */
+  private fun queryMedia(bucketId: String?): List<DaakAlbums.Row> {
+    val bucketCol = MediaStore.Images.ImageColumns.BUCKET_ID
+    val cols = arrayOf(
+      MediaStore.MediaColumns._ID, bucketCol, MediaStore.Images.ImageColumns.BUCKET_DISPLAY_NAME,
+      MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.SIZE, MediaStore.MediaColumns.DATE_ADDED)
+    val where = bucketId?.let { "$bucketCol = ?" }
+    val args = bucketId?.let { arrayOf(it) }
+    val rows = mutableListOf<DaakAlbums.Row>()
+    val sources = listOf(
+      MediaStore.Images.Media.EXTERNAL_CONTENT_URI to false,
+      MediaStore.Video.Media.EXTERNAL_CONTENT_URI to true)
+    for ((uri, video) in sources) {
+      ctx.contentResolver.query(uri, cols, where, args, null)?.use { c ->
+        while (c.moveToNext()) {
+          rows.add(DaakAlbums.Row(
+            id = c.getLong(0),
+            video = video,
+            bucketId = if (c.isNull(1)) null else c.getString(1),
+            bucketName = if (c.isNull(2)) null else c.getString(2),
+            name = if (c.isNull(3)) null else c.getString(3),
+            size = if (c.isNull(4)) null else c.getLong(4),
+            added = if (c.isNull(5)) 0L else c.getLong(5)))
+        }
+      }
+    }
+    return rows
   }
 
   override fun consumePendingInbox(promise: Promise) = promise.resolve(ShareInbox.drainToJson(ctx))
@@ -375,6 +883,7 @@ class DaakShareModule(private val ctx: ReactApplicationContext) : NativeDaakShar
       } catch (_: Throwable) {
         // Some providers give no persistable grant. The pick still works now.
       }
+      givenTokens.add(uri.toString())
       val (name, size) = queryNameAndSize(uri)
       out.put(JSONObject()
         .put("token", uri.toString())

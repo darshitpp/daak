@@ -31,8 +31,9 @@ export async function initBackgroundSync(): Promise<void> {
 
 /**
  * Android: hold the process up with a low-importance dataSync notification
- * while a transfer is in flight, so a long send is not killed mid-file. A
- * no-op on iOS, which has no equivalent.
+ * while a transfer is in flight, so a long send is not killed mid-file. iOS
+ * has no equivalent. On iOS the call starts the transfer Live Activity, or
+ * changes its title (apps/mobile/ios/Daak/DaakLiveActivityFeed.swift).
  *
  * This is NOT a send. Nothing here reaches the transport or the crypto: the
  * engine's outbox owns every Daak-to-Daak transfer, and this only keeps the
@@ -40,6 +41,33 @@ export async function initBackgroundSync(): Promise<void> {
  */
 export function startTransferForeground(label: string): Promise<void> {
   return NativeDaakBgSched.startForegroundSync(label);
+}
+
+/**
+ * Android: the progress line of the transfer notification. The native side
+ * passes at most one update each second and ignores the call when no
+ * foreground service runs. On iOS it feeds the Live Activity. The native side
+ * drops `deviceName` and `fileName` there: the lock screen shows no name.
+ * `itemCount` is the number of file items of the transfer. The Live Activity
+ * shows it. Android ignores it.
+ */
+export function updateTransferForeground(
+  transferId: string,
+  deviceName: string,
+  fileName: string,
+  bytesDone: number,
+  bytesTotal: number,
+  itemCount: number,
+): void {
+  NativeDaakBgSched.updateForegroundSync(transferId, deviceName, fileName, bytesDone, bytesTotal, itemCount);
+}
+
+/**
+ * One transfer ended. On iOS the Live Activity removes its file count. The
+ * bytes and the percent stay. On Android it does nothing.
+ */
+export function finishTransferForeground(transferId: string): void {
+  NativeDaakBgSched.finishForegroundSync(transferId);
 }
 
 export function stopTransferForeground(): Promise<void> {
