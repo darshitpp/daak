@@ -525,9 +525,15 @@ describe('ThreadScreen', () => {
     });
     spy.mockResolvedValueOnce(threadPage([], null));
     fireEvent.press(screen.getByTestId('thread-load-older'));
-    // 1 s is the default and this file runs beside 36 others in the gate. The
-    // assertion is unchanged; only the wait is longer.
-    await waitFor(() => expect(screen.queryByTestId('thread-load-older')).toBeNull(), { timeout: 5000 });
+    // This file is slow on a CI runner (99 s for 256 tests). The assertion is
+    // unchanged; only the wait is longer. When it still fails, the message says
+    // how often the engine was asked and whether the button is disabled.
+    try {
+      await waitFor(() => expect(screen.queryByTestId('thread-load-older')).toBeNull(), { timeout: 20000 });
+    } catch (e) {
+      const btn = screen.queryByTestId('thread-load-older');
+      throw new Error(`load-older button stays: listThread calls=${spy.mock.calls.length}, disabled=${String(btn?.props.accessibilityState?.disabled)}; ${String(e)}`);
+    }
     toEnd.mockClear();
     to.mockClear();
     spy.mockResolvedValueOnce(threadPage([
@@ -540,7 +546,7 @@ describe('ThreadScreen', () => {
     fireEvent(sv, 'contentSizeChange', 300, 1100);
     expect(to).not.toHaveBeenCalled();
     expect(toEnd).toHaveBeenCalled();
-  });
+  }, 40000);
 
   // ui has no platform check, so the host asks for the keyboard wrapper.
   it('wraps the composer in a KeyboardAvoidingView only when the host asks', async () => {
